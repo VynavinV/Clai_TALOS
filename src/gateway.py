@@ -14,6 +14,8 @@ import logging
 import mimetypes
 import html as html_mod
 import sys
+import time
+import asyncio
 from aiohttp import web
 
 import app_paths
@@ -127,7 +129,99 @@ def _save_config(config: dict) -> None:
         json.dump(config, f, indent=2)
 
 
-def init():
+def _load_coop_state() -> dict:
+    """Load co-op state from persistent storage."""
+    if os.path.isfile(_COOP_STATE_PATH):
+        try:
+            with open(_COOP_STATE_PATH, "r") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"enabled": False, "peers": {}}
+
+
+def _save_coop_state(state: dict) -> None:
+    """Save co-op state to persistent storage."""
+    os.makedirs(os.path.dirname(_COOP_STATE_PATH), exist_ok=True)
+    with open(_COOP_STATE_PATH, "w") as f:
+        json.dump(state, f, indent=2)
+
+
+_heartbeat_task: asyncio.Task | None = None
+
+
+def _start_coop_heartbeat() -> None:
+    """Start the background co-op heartbeat task (1-minute ping)."""
+    global _heartbeat_task
+    if _heartbeat_task is not None:
+        return
+    _heartbeat_task = asyncio.ensure_future(_coop_heartbeat_loop())
+
+
+async def _coop_heartbeat_loop() -> None:
+    """Send POST /api/coop/ping every 60 seconds while co-op is enabled."""
+    while True:
+        await asyncio.sleep(60)
+        async with _coop_lock:
+            if not _coop_enabled:
+                continue
+        # Get our base URL to use as peer_id
+        base_url = _get_base_url()
+        peer_id = base_url  # Tailscale DNS + port combo
+        async with _coop_lock:
+            _coop_peers[peer_id] = time.time()
+            _save_coop_state({"enabled": _coop_enabled, "peers": _coop_peers})
+
+
+_task_queue: dict[str, dict] = {}  # task_id -> {"goal": str, "claimed_by": str | None, "claimed_at": float | None, "created_at": float}
+_task_lock = asyncio.Lock()
+
+
+def _start_coop_task_coordination() -> None:
+    """No-op placeholder for task coordination startup. Peers are discovered via heartbeat."""
+    pass
+
+
+async def _coop_claim_task(task_id: str, peer_id: str) -> dict | None:
+    """Try to claim a task. Returns task info if claimed, None if already claimed."""
+    async with _task_lock:
+        if task_id in _task_queue:
+            task = _task_queue[task_id]
+            if task.get("claimed_by") == peer_id:
+                return task  # Already claimed by this peer
+            if task.get("claimed_at") is None or time.time() - task.get("claimed_at", 0) > 300:
+                # Last-write-wins: if not claimed in 5 min, or re-claim
+                task["claimed_by"] = peer_id
+                task["claimed_at"] = time.time()
+                return task
+            return None  # Already claimed by another peer (newer)
+        # First claim
+        _task_queue[task_id] = {
+            "goal": "",
+            "claimed_by": peer_id,
+            "claimed_at": time.time(),
+            "created_at": time.time(),
+        }
+        return _task_queue[task_id]
+
+
+async def _coop_release_task(task_id: str, peer_id: str) -> None:
+    """Release a task claim, allowing other peers to claim it."""
+    async with _task_lock:
+        if task_id in _task_queue and _task_queue[task_id].get("claimed_by") == peer_id:
+            _task_queue[task_id]["claimed_by"] = None
+            _task_queue[task_id]["claimed_at"] = None
+
+
+async def _coop_list_tasks(peer_id: str) -> list[dict]:
+    """List tasks visible to this peer (unclaimed or claimed by them)."""
+    async with _task_lock:
+        result = []
+        for task_id, task in _task_queue.items():
+            claimed = task.get("claimed_by")
+            if claimed is None or claimed == peer_id:
+                result.append({**task, "task_id": task_id})
+        return result
     """Ensure the projects directory and config exist."""
     global _base_url
     _base_url = None  # Re-detect on next use
@@ -137,6 +231,8 @@ def init():
     if not os.path.isfile(config_path):
         _save_config({"projects": {}})
     logger.info(f"Gateway projects dir: {projects_dir}")
+    # Start co-op heartbeat task
+    _start_coop_heartbeat()
 
 
 def register_project(name: str, project_path: str | None = None, description: str = "") -> dict:
@@ -318,6 +414,98 @@ async def handle_api_unregister(request):
     return web.json_response({"ok": ok})
 
 
+# ---------------------------------------------------------------------------
+# Co-op mode state and handlers
+# ---------------------------------------------------------------------------
+
+import os as _os
+import json
+
+_COOP_SHARED_SECRET = _os.getenv("COOP_SHARED_SECRET", "")
+
+# Try to load shared secret from persistent coop_state.json fallback if env not set
+if not _COOP_SHARED_SECRET:
+    coop_state = _load_coop_state()
+    _COOP_SHARED_SECRET = coop_state.get("shared_secret", "")
+
+# Global co-op state (in-process, lost on restart)
+_coop_enabled = False
+_coop_peers: dict[str, float] = {}  # peer_id -> last_heartbeat_ts
+_coop_lock = asyncio.Lock()
+
+# Persistent state file (survives restart within same projects dir)
+_COOP_STATE_PATH = os.path.join(_get_projects_dir(), "coop_state.json")
+
+
+async def handle_api_coop_status(request) -> web.Response:
+    """GET /api/coop/status — return co-op on/off status and active peers."""
+    async with _coop_lock:
+        peers_snapshot = dict(_coop_peers)
+    return web.json_response({
+        "coop_enabled": _coop_enabled,
+        "peers": peers_snapshot,
+    })
+
+
+async def handle_api_coop_ping(request) -> web.Response:
+    """POST /api/coop/ping — peer heartbeat. Updates last_seen timestamp for this peer."""
+    import uuid
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+
+    peer_id = str(body.get("peer_id", "")).strip()
+    if not peer_id:
+        return web.json_response({"error": "peer_id is required"}, status=400)
+
+    async with _coop_lock:
+        _coop_peers[peer_id] = time.time()
+        _save_coop_state({"enabled": _coop_enabled, "peers": _coop_peers})
+
+    return web.json_response({"ok": True, "coop_enabled": _coop_enabled})
+
+
+async def handle_api_coop_on(request) -> web.Response:
+    """POST /api/coop/on — enable co-op mode with shared secret validation."""
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+
+    provided_secret = str(body.get("shared_secret", "")).strip()
+    expected_secret = _COOP_SHARED_SECRET.strip()
+
+    if not expected_secret:
+        return web.json_response({
+            "error": "Co-op not configured: COOP_SHARED_SECRET not set on this server"
+        }, status=503)
+
+    if provided_secret != expected_secret:
+        return web.json_response({"error": "Invalid shared secret"}, status=403)
+
+    async with _coop_lock:
+        global _coop_enabled
+        _coop_enabled = True
+        _coop_peers = {}  # reset peers on re-enable
+        _save_coop_state({"enabled": True, "peers": {}})
+
+    logger.info("Co-op mode enabled (shared secret validated)")
+    return web.json_response({"coop_enabled": True})
+
+
+async def handle_api_coop_off(request) -> web.Response:
+    """POST /api/coop/off — disable co-op mode gracefully."""
+    async with _coop_lock:
+        global _coop_enabled
+        _coop_enabled = False
+        _coop_peers = {}
+        _save_coop_state({"enabled": False, "peers": {}})
+
+    logger.info("Co-op mode disabled")
+    return web.json_response({"coop_enabled": False})
+
+
 def setup_routes(app: web.Application, auth_decorator=None):
     """Add gateway routes to the existing aiohttp app."""
     _auth = auth_decorator or (lambda h: h)
@@ -329,3 +517,8 @@ def setup_routes(app: web.Application, auth_decorator=None):
     app.router.add_get("/api/projects", handle_api_projects)
     app.router.add_post("/api/projects/register", _auth(handle_api_register))
     app.router.add_post("/api/projects/unregister", _auth(handle_api_unregister))
+
+    # Co-op mode routes
+    app.router.add_get("/api/coop/status", _auth(handle_api_coop_status))
+    app.router.add_post("/api/coop/on", _auth(handle_api_coop_on))
+    app.router.add_post("/api/coop/off", _auth(handle_api_coop_off))

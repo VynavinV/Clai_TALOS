@@ -472,6 +472,35 @@
   </div>
 
   <div class="section">
+    <div class="section-title">Co-op Mode</div>
+    <div class="form-hint" style="margin-bottom:0.9rem;">
+      Enable collaborative mode where multiple Clai TALOS servers work together like an agency.
+      Servers discover each other via Tailscale Funnel heartbeats and share tasks.
+    </div>
+    <div class="toggle-row">
+      <input type="checkbox" id="coop-enabled" onchange="toggleCoopFields()">
+      <div class="toggle-label"><strong>Enable Co-op Mode</strong>
+        <div class="toggle-sub">Servers share tasks and coordinate via heartbeat. Requires shared secret.</div>
+      </div>
+    </div>
+    <div id="coop-config-area" style="display:none; margin-top:1rem;">
+      <div class="form-group">
+        <label>Shared Secret <span id="coop-secret-status"></span></label>
+        <input type="password" id="coop-shared-secret" placeholder="Enter shared secret">
+        <div class="form-hint">All co-op peers must use the same secret. Leave empty to disable.</div>
+      </div>
+      <div class="form-group">
+        <label>Tailscale Funnel Base URL</label>
+        <input type="text" id="coop-base-url" placeholder="Auto-detected from Tailscale" readonly>
+        <div class="form-hint">Detected from Tailscale status. Should not normally need editing.</div>
+      </div>
+    </div>
+    <div class="form-hint" style="margin-top:1rem; font-size:0.75rem; color:#666;">
+      <strong>Changes require restart:</strong> After saving, restart the server for co-op mode to take effect.
+    </div>
+  </div>
+
+  <div class="section">
     <div class="section-title">WhatsApp Cloud API</div>
     <div class="form-hint" style="margin-bottom:0.8rem;">
       Connect WhatsApp so you can message your assistant from there too. Get credentials from <a href="https://developers.facebook.com/apps/" target="_blank">Meta for Developers</a>.
@@ -3177,6 +3206,44 @@ async function revokeMobileToken(id) {
   } catch (e) {
     mobileMsg('Connection problem. Please try again.', false);
   }
+}
+
+function toggleCoopFields() {
+  var enabled = document.getElementById('coop-enabled').checked;
+  document.getElementById('coop-config-area').style.display = enabled ? 'block' : 'none';
+}
+
+async function saveCoopConfig() {
+  var sharedSecret = document.getElementById('coop-shared-secret').value.trim();
+  var status = document.getElementById('coop-secret-status');
+  var btn = document.getElementById('reconfig-email-submit-btn'); // reuse submit btn
+
+  if (!sharedSecret) {
+    status.style.color = '#666';
+    status.textContent = 'Leave empty to disable co-op mode.';
+    return;
+  }
+
+  status.style.color = '#63b3ed';
+  status.textContent = 'Saving...';
+  btn.disabled = true;
+
+  try {
+    var res = await _post('/api/coop/on', { shared_secret: sharedSecret });
+    var d = await res.json();
+    if (d.ok) {
+      status.style.color = '#48bb78';
+      status.textContent = 'Co-op mode enabled. Shared secret saved.';
+      await loadSettings();
+    } else {
+      status.style.color = '#f56565';
+      status.textContent = d.error || 'Could not save co-op config.';
+    }
+  } catch (e) {
+    status.style.color = '#f56565';
+    status.textContent = 'Connection problem. Please try again.';
+  }
+  btn.disabled = false;
 }
 
 loadSettings();

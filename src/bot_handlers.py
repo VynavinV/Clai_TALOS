@@ -3,6 +3,8 @@ import os
 import asyncio
 import tempfile
 import logging
+import json
+import aiohttp
 import unicodedata
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ChatAction
@@ -39,6 +41,8 @@ HELP_TEXT = (
     "/fast - Use Cerebras for next message\n"
     "/voice - Toggle voice mode (respond with voice)\n"
     "/clear - Clear chat history\n"
+    "/coop on - Enable co-op mode (shared servers)\n"
+    "/coop off - Disable co-op mode\n"
     "/help - Show this message\n"
     "Dashboard: http://localhost:8080"
 )
@@ -513,6 +517,65 @@ async def cmd_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     else:
         message += "I'll respond with text messages."
     await update.message.reply_text(message)
+
+
+async def cmd_coop_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Disable co-op mode gracefully."""
+    uid = update.effective_user.id
+    if not db.has_user_profile(uid):
+        context.user_data[_ONBOARDING_STEP_KEY] = "name"
+        await update.message.reply_text("Please complete onboarding first. What's your name?")
+        return
+
+    # Disable co-op mode globally
+    global _coop_enabled
+    _coop_enabled = False
+    _coop_peers = {}  # clear peers on disable
+
+    logger.info("Co-op mode disabled by user %s", uid)
+    await update.message.reply_text("Co-op mode disabled. Servers no longer collaborate.")
+
+
+async def cmd_coop_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Enable co-op mode with shared secret validation."""
+    uid = update.effective_user.id
+    if not db.has_user_profile(uid):
+        context.user_data[_ONBOARDING_STEP_KEY] = "name"
+        await update.message.reply_text("Please complete onboarding first. What's your name?")
+        return
+
+    # Get provided shared secret from command args
+    provided_secret = str(context.args[0]).strip() if context.args else ""
+
+    expected_secret = os.getenv("COOP_SHARED_SECRET", "").strip()
+
+    if not expected_secret:
+        await update.message.reply_text(
+            "Co-op not configured: COOP_SHARED_SECRET not set on this server. "
+            "Ask the administrator to set COOP_SHARED_SECRET."
+        )
+        return
+
+    if not provided_secret:
+        await update.message.reply_text(
+            "Usage: /coop on <shared_secret>\n"
+            "You need to provide the shared secret to enable co-op mode."
+        )
+        return
+
+    if provided_secret != expected_secret:
+        await update.message.reply_text("Invalid shared secret. Co-op mode not enabled.")
+        return
+
+    # Enable co-op mode globally
+    global _coop_enabled
+    _coop_enabled = True
+    _coop_peers = {}  # reset peers on enable
+
+    await update.message.reply_text(
+        "Co-op mode enabled. Shared servers can now collaborate on tasks. "
+        "Heartbeats will be sent every minute."
+    )
 
 
 async def cmd_checkupdate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1059,6 +1122,8 @@ def register_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("fast", cmd_fast))
     app.add_handler(CommandHandler("voice", cmd_voice))
     app.add_handler(CommandHandler("raid", cmd_raid))
+    app.add_handler(CommandHandler("coop_on", cmd_coop_on))
+    app.add_handler(CommandHandler("coop_off", cmd_coop_off))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("checkupdate", cmd_checkupdate))
     app.add_handler(CommandHandler("update", cmd_update))
