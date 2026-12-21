@@ -129,6 +129,10 @@ def _save_config(config: dict) -> None:
         json.dump(config, f, indent=2)
 
 
+# Persistent state file (survives restart within same projects dir)
+_COOP_STATE_PATH = os.path.join(_get_projects_dir(), "coop_state.json")
+
+
 def _load_coop_state() -> dict:
     """Load co-op state from persistent storage."""
     if os.path.isfile(_COOP_STATE_PATH):
@@ -432,9 +436,6 @@ if not _COOP_SHARED_SECRET:
 _coop_enabled = False
 _coop_peers: dict[str, float] = {}  # peer_id -> last_heartbeat_ts
 _coop_lock = asyncio.Lock()
-
-# Persistent state file (survives restart within same projects dir)
-_COOP_STATE_PATH = os.path.join(_get_projects_dir(), "coop_state.json")
 
 
 async def handle_api_coop_status(request) -> web.Response:
