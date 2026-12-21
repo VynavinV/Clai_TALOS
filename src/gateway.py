@@ -162,6 +162,11 @@ def _start_coop_heartbeat() -> None:
     _heartbeat_task = asyncio.ensure_future(_coop_heartbeat_loop())
 
 
+def init() -> None:
+    """Initialize gateway background tasks."""
+    _start_coop_heartbeat()
+
+
 async def _coop_heartbeat_loop() -> None:
     """Send POST /api/coop/ping every 60 seconds while co-op is enabled."""
     while True:
