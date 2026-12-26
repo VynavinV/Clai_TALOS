@@ -1083,7 +1083,10 @@ async def call_groq(
     client = _get_groq_client()
     kwargs: dict[str, Any] = {
         "model": model_id,
-        "messages": messages,
+        "messages": [
+            {key: value for key, value in message.items() if key != "image_b64"}
+            for message in messages
+        ],
     }
     if tools:
         kwargs["tools"] = _tools_to_openai(tools)
