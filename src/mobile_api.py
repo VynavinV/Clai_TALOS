@@ -40,6 +40,7 @@ from urllib.parse import quote
 from aiohttp import web
 
 import db
+import panel_popups
 
 logger = logging.getLogger("talos.mobile")
 security_logger = logging.getLogger("talos.security")
@@ -314,7 +315,7 @@ def resolve_primary_user_id() -> int:
 # Event queue helpers + long-poll wakeup.
 #
 # asyncio primitives bind to the loop that first uses them, so loop-scoped
-# state (condition + run locks) is keyed by the running loop. Production has
+# state (the condition) is keyed by the running loop. Production has
 # one loop forever; tests get a fresh one per test.
 # ---------------------------------------------------------------------------
 
@@ -328,10 +329,10 @@ def _state() -> dict:
         loop = None
     if loop is None:
         # Outside a loop (e.g. direct sync inspection): throwaway state.
-        return {"cond": None, "locks": {}}
+        return {"cond": None}
     st = _loop_state.get(loop)
     if st is None:
-        st = {"cond": asyncio.Condition(), "locks": {}}
+        st = {"cond": asyncio.Condition()}
         _loop_state[loop] = st
     return st
 
@@ -368,18 +369,9 @@ async def _notify_event_waiters() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Run execution: 202 immediately, work in the background under the same
-# per-user lock semantics as the web chat (new message outranks old run).
+# Run execution: 202 immediately, work in the background under the per-user
+# lock Telegram uses too (new message outranks old run).
 # ---------------------------------------------------------------------------
-
-def _get_run_lock(user_id: int) -> asyncio.Lock:
-    locks = _state()["locks"]
-    lock = locks.get(user_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        locks[user_id] = lock
-    return lock
-
 
 def _make_telegram_mirror(user_id: int):
     """Copy of the cron_jobs._make_send_func pattern: send text replies to the
@@ -457,7 +449,7 @@ async def _execute_mobile_run(token_id: int, run_id: str, user_id: int, text: st
     import core
 
     send_func = build_mobile_send_func(token_id, run_id, user_id, speak)
-    lock = _get_run_lock(user_id)
+    lock = core.get_user_run_lock(user_id)
 
     if lock.locked():
         # The user's new message outranks whatever is running — stop it first,
@@ -540,6 +532,18 @@ async def handle_message(request):
 
     user_id = resolve_primary_user_id()
     run_id = secrets.token_hex(8)
+
+    # A pending confirm may be waiting on this very message. Starting a run
+    # would stop the one that asked, so answer it instead.
+    answered = panel_popups.answer_from_text(text)
+    if answered is not None:
+        token_id = int(token_row["id"])
+        _enqueue_event(token_id, run_id, "text", f"Answered: {str(answered.get('answer', '')).upper()}.", speak)
+        _enqueue_event(token_id, run_id, "run_done", "Done.", False)
+        await _notify_event_waiters()
+        return web.json_response(
+            {"ok": True, "run_id": run_id, "user_id": user_id, "answered": True}, status=202
+        )
 
     asyncio.create_task(
         _execute_mobile_run(int(token_row["id"]), run_id, user_id, text, speak)

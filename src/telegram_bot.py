@@ -2499,9 +2499,8 @@ auth.raw = "{safe_password}"
 
 @require_auth_csrf
 async def handle_api_stop(request):
-    """Emergency stop: cancel the user's orchestrator run and its agent swarm."""
-    user_id = _get_web_user_id(request)
-    result = core.stop_user_runs(user_id)
+    """Emergency stop: cancel every run and agent, whichever channel started it."""
+    result = core.stop_all_runs()
     return web.json_response({"ok": True, **result})
 
 

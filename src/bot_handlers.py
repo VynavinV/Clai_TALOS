@@ -15,6 +15,7 @@ import db
 import core
 import model_router
 import panel_popups
+import speech_to_text
 
 HELP_TEXT = (
     "Clai TALOS - Personal AI Assistant\n\n"
@@ -49,9 +50,7 @@ HELP_TEXT = (
 
 logger = logging.getLogger("talos.handlers")
 
-_whisper_model = None
 _chat_send_locks: dict[int, asyncio.Lock] = {}
-_user_process_locks: dict[int, asyncio.Lock] = {}
 _active_run_tasks: dict[int, asyncio.Task] = {}
 
 _STREAM_MIN_CHARS = max(60, int(os.getenv("TALOS_STREAM_MIN_CHARS", "120")))
@@ -93,11 +92,7 @@ def _get_chat_lock(chat_id: int) -> asyncio.Lock:
 
 
 def _get_user_process_lock(user_id: int) -> asyncio.Lock:
-    lock = _user_process_locks.get(user_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _user_process_locks[user_id] = lock
-    return lock
+    return core.get_user_run_lock(user_id)
 
 
 def _sanitize_outgoing(text: str) -> str:
@@ -982,19 +977,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await update.message.reply_text("An internal error occurred while processing your message.")
 
 
-def _get_whisper_model():
-    global _whisper_model
-    if _whisper_model is None:
-        try:
-            import whisper
-            _whisper_model = whisper.load_model("base")
-            logger.info("Loaded local Whisper model (base)")
-        except Exception as e:
-            logger.error(f"Failed to load Whisper model: {e}")
-            return None
-    return _whisper_model
-
-
 async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     voice = update.message.voice
     if not voice:
@@ -1008,11 +990,6 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.message.reply_text("Please complete onboarding first. What's your name?")
         return
 
-    model = _get_whisper_model()
-    if model is None:
-        await update.message.reply_text("Voice transcription not available. Install whisper: pip install openai-whisper")
-        return
-
     try:
         await chat.send_action(ChatAction.TYPING)
 
@@ -1024,8 +1001,11 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             await file.download_to_drive(tmp_path)
             logger.info(f"Downloaded voice message: {voice.file_id} ({voice.duration}s)")
 
-            result = model.transcribe(tmp_path, language="en")
-            text = result.get("text", "").strip()
+            try:
+                text = await speech_to_text.transcribe(tmp_path, language="en")
+            except speech_to_text.SpeechToTextUnavailable as exc:
+                await update.message.reply_text(str(exc))
+                return
             logger.info(f"Transcribed: {text[:100]}...")
 
             if not text:

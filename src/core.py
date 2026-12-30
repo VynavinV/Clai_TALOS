@@ -2,6 +2,7 @@ import logging
 import asyncio
 import os
 import time
+import weakref
 import AI
 import db
 import model_router
@@ -27,6 +28,16 @@ _ACTIVE_AGENT_TURNS: dict[int, asyncio.Task] = {}
 # instead of reporting an unexplained stop.
 _INTERRUPTED_BY_USER: set[int] = set()
 
+# One lock per user, shared by every channel that talks to the same history
+# (Telegram, mobile). asyncio locks bind to a loop, so they are keyed by it.
+_USER_RUN_LOCKS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def get_user_run_lock(user_id: int) -> asyncio.Lock:
+    """The lock a channel must hold while running a turn for this user."""
+    locks = _USER_RUN_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    return locks.setdefault(int(user_id), asyncio.Lock())
+
 
 def stop_user_runs(user_id: int) -> dict:
     """Emergency stop: cancel the user's orchestrator run and its swarm.
@@ -43,6 +54,22 @@ def stop_user_runs(user_id: int) -> dict:
         task.cancel()
         run_stopped = True
     return {"run_stopped": run_stopped, "agents_stopped": agents_stopped}
+
+
+def stop_all_runs() -> dict:
+    """Stop every run and every agent, whichever channel started them.
+
+    The dashboard has its own user id, so stopping "its" runs would leave
+    anything started from Telegram, cron, or the glasses untouched.
+    """
+    agents_stopped = AI.stop_background_subagents()
+    panel_popups.hub.dismiss_pending_confirms()
+    runs_stopped = 0
+    for task in list(_ACTIVE_RUNS.values()):
+        if not task.done():
+            task.cancel()
+            runs_stopped += 1
+    return {"run_stopped": runs_stopped > 0, "agents_stopped": agents_stopped}
 
 
 def interrupt_user_run(user_id: int) -> dict:
@@ -567,6 +594,19 @@ async def _process_message_impl(user_id: int, text: str, send_func, model_overri
 
 
 async def process_image_message(user_id: int, text: str, image_b64: str, send_func) -> None:
+    """Run an image turn, registered so other channels can stop it too."""
+    run_task = asyncio.current_task()
+    _ACTIVE_RUNS[user_id] = run_task
+    try:
+        await _process_image_message_impl(user_id, text, image_b64, send_func)
+    finally:
+        if _ACTIVE_RUNS.get(user_id) is run_task:
+            _ACTIVE_RUNS.pop(user_id, None)
+            # Image turns don't consume the interrupt flag themselves.
+            _INTERRUPTED_BY_USER.discard(user_id)
+
+
+async def _process_image_message_impl(user_id: int, text: str, image_b64: str, send_func) -> None:
     image_model = db.get_image_model(user_id)
     provider, _ = model_router.resolve_model(image_model)
     if not model_router._provider_enabled(provider):

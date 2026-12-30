@@ -18,6 +18,7 @@ import aiohttp
 import core
 import db
 import app_paths
+import speech_to_text
 
 logger = logging.getLogger("talos/discord")
 
@@ -621,23 +622,7 @@ async def _process_voice_audio(channel_id: str, audio_buffer: list[bytes]):
             wf.writeframes(audio_data)
 
     try:
-        # Import Whisper
-        from bot_handlers import _get_whisper_model
-        import whisper
-
-        model = _get_whisper_model()
-        if not model:
-            logger.error("Whisper model not available for Discord voice")
-            return
-
-        # Transcribe
-        audio = whisper.load_audio(temp_path)
-        audio = whisper.pad_or_trim(audio)
-        mel = whisper.log_mel_spectrogram(audio).to(model.device)
-        _, probs = model.detect_language(mel)
-        options = whisper.DecodingOptions(fp16=False)
-        result = whisper.decode(model, mel, options)
-        transcript = result.text.strip()
+        transcript = await speech_to_text.transcribe(temp_path)
 
         if transcript and len(transcript) > 2:
             logger.info(f"Discord voice transcribed: {transcript[:50]}...")

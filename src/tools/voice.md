@@ -21,7 +21,7 @@ Send and receive voice messages on Telegram.
 
 1. **Whisper** (for transcription) - installs automatically:
    ```bash
-   pip install openai-whisper
+   pip install faster-whisper
    ```
 
 2. **gTTS** (for voice responses) - installs automatically:
@@ -62,7 +62,7 @@ Voice messages are handled automatically:
 ## Troubleshooting
 
 ### "Voice transcription not available"
-- Install Whisper: `pip install openai-whisper`
+- Install Whisper: `pip install faster-whisper`
 - First voice message will download the model (~140MB)
 
 ### "Failed to generate voice message"

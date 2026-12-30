@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- "Stop all" on the dashboard and Panel stops every run and agent. It only reached runs started from web chat, so Telegram, cron, and glasses runs kept going.
+- Answering a pending yes/no question through the mobile API answers it instead of stopping the run that asked.
+- Telegram and the mobile API share one lock per user, so a message from one replaces the other's run instead of running alongside it.
+- Voice transcription uses `faster-whisper`, the package `requirements.txt` installs. The code imported `whisper`, which a normal install never had.
+
 ### Added
 
 - Long-running task support: agents that use their whole round budget while still making progress now earn continuation budgets (`MAX_TASK_CONTINUATIONS`, default 6) instead of stopping at the cap.

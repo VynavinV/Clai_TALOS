@@ -16,6 +16,8 @@ from aiortc import RTCPeerConnection, RTCSessionDescription, MediaStreamTrack, R
 from aiortc.contrib.media import MediaPlayer, MediaRelay
 import av
 
+import speech_to_text
+
 logger = logging.getLogger("talos.webrtc")
 
 # Global registry of active peer connections
@@ -78,23 +80,6 @@ class AudioOutputTrack(MediaStreamTrack):
             return frame
 
 
-def _run_whisper(path: str) -> str:
-    """Run Whisper transcription in executor (CPU-bound)."""
-    from bot_handlers import _get_whisper_model
-    import whisper
-
-    model = _get_whisper_model()
-    if not model:
-        return ""
-    audio = whisper.load_audio(path)
-    audio = whisper.pad_or_trim(audio)
-    mel = whisper.log_mel_spectrogram(audio).to(model.device)
-    _, probs = model.detect_language(mel)
-    options = whisper.DecodingOptions(fp16=False)
-    result = whisper.decode(model, mel, options)
-    return result.text.strip()
-
-
 class AudioProcessor:
     """Processes audio from WebRTC track - buffers, detects voice, transcribes."""
 
@@ -151,9 +136,7 @@ class AudioProcessor:
                 wf.writeframes(audio_data)
 
         try:
-            # Run Whisper in executor to avoid blocking the event loop
-            loop = asyncio.get_event_loop()
-            transcript = await loop.run_in_executor(None, _run_whisper, temp_path)
+            transcript = await speech_to_text.transcribe(temp_path)
             if transcript and len(transcript) > 2:
                 logger.info(f"WebRTC transcribed: {transcript[:50]}...")
                 await self._process_transcript(transcript)
