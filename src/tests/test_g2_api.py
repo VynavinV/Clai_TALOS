@@ -275,14 +275,14 @@ def hearing(monkeypatch, *results):
 
     monkeypatch.setattr(g2_api.speech_to_text, "_transcribe_window", fake)
     live = g2_api.speech_to_text.Dictation(hint="Clai")
-    live.pcm.extend(bytes(g2_api.speech_to_text.BYTES_PER_S))
-    return live, calls
+    second = bytes(g2_api.speech_to_text.BYTES_PER_S)
+    return live, calls, lambda: live.pcm.extend(second) or live.text()
 
 
-def test_words_heard_twice_are_kept_while_talking(monkeypatch):
-    live, calls = hearing(monkeypatch, "Add an X.", "Add an x and a", "Add an x and a Y and", "Add an X and a Y, and a Z.")
+def test_words_still_heard_a_second_later_are_kept(monkeypatch):
+    live, calls, talk = hearing(monkeypatch, "Add an X.", "Add an x and a", "Add an x and a Y and", "Add an X and a Y, and a Z.")
     for _ in range(3):
-        live.text()
+        talk()
     assert live.text(final=True) == "Add an X and a Y, and a Z."
     # The newest two words stay open; the final pass starts from nothing.
     assert calls == [("", False), ("", False), ("Add an x", False), ("", True)]
@@ -290,8 +290,8 @@ def test_words_heard_twice_are_kept_while_talking(monkeypatch):
 
 def test_a_stuck_model_never_reaches_the_screen_or_the_bot(monkeypatch):
     stuck = "add an x " * 8
-    live, _ = hearing(monkeypatch, "Add an x", stuck, "Add an x and", stuck, stuck)
-    assert [live.text(), live.text(), live.text()] == ["Add an x", "Add an x", "Add an x and"]
+    live, _, talk = hearing(monkeypatch, "Add an x", stuck, "Add an x and", stuck, stuck)
+    assert [talk(), talk(), talk()] == ["Add an x", "Add an x", "Add an x and"]
     assert live.text(final=True) == "Add an x and"
 
 

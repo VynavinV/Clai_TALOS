@@ -76,6 +76,7 @@ BYTES_PER_S = SAMPLE_RATE * 2
 # Whisper hears at most 30 s at once. Past this much, the older part is settled.
 _WINDOW_S = 24
 _OPEN_WORDS = 2
+_FIRST_GUESS_S = 0.8
 
 
 def _words(text: str) -> list[str]:
@@ -167,7 +168,7 @@ def _quietest_cut(pcm: bytes) -> int:
 class Dictation:
     """Growing audio in, best text so far out.
 
-    Words the model has heard the same way twice are kept, and it carries on
+    Words still heard the same way a second later are kept, and it carries on
     from them, so only the last few words change while someone is talking.
     `text(final=True)` listens to everything again, more carefully.
     """
@@ -180,6 +181,7 @@ class Dictation:
         self._offset = 0
         self._kept = ""
         self._last = ""
+        self._earlier: tuple[int, list[str]] = (0, [])  # audio length, words heard
 
     def text(self, final: bool = False) -> str:
         """Blocking."""
@@ -190,9 +192,13 @@ class Dictation:
             self._settled = f"{self._settled} {self._transcribe(chunk[:cut], final=True)}".strip()
             self._offset += cut
             self._kept = self._last = ""
+            self._earlier = (len(self.pcm), [])
         tail = bytes(self.pcm[self._offset:])
         if final:
             return f"{self._settled} {self._transcribe(tail, final=True) or self._last}".strip()
+        # Half a word sounds like some other word: wait for a little more.
+        if len(self.pcm) < _FIRST_GUESS_S * BYTES_PER_S:
+            return ""
         heard = self._transcribe(tail, prefix=self._kept)
         if heard:
             self._keep(heard)
@@ -200,7 +206,11 @@ class Dictation:
         return f"{self._settled} {self._last}".strip()
 
     def _keep(self, heard: str) -> None:
-        before, now = _words(self._last), _words(heard)
+        length, before = self._earlier
+        if len(self.pcm) - length < BYTES_PER_S:
+            return
+        now = _words(heard)
+        self._earlier = (len(self.pcm), now)
         same = 0
         while same < min(len(before), len(now)) and before[same] == now[same]:
             same += 1
