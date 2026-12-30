@@ -31,6 +31,8 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(panel_popups, "hub", panel_popups.PanelPopupHub())
     monkeypatch.setattr(g2_api, "_telegram_bot", lambda: None)
     monkeypatch.setattr(g2_api, "COALESCE_S", 0)
+    monkeypatch.setattr(g2_api, "_speech_warmed", True)
+    g2_api._dictations.clear()
     g2_api._pair.clear()
     app = web.Application()
     g2_api.setup_routes(app, require_auth=_identity, require_auth_csrf=_fake_csrf,
@@ -112,8 +114,8 @@ def test_feed_condenses_events_and_grows_streamed_text_in_place():
     feed.ingest(event("receive", detail="build it"))
     feed.ingest(event("command", command="npm run build"))
     feed.ingest(event("result", tool="execute_command", text=json.dumps({"stdout": "built ok", "exit_code": 0})))
-    feed.ingest(event("tool", tool="browser", tool_args={"action": "open", "url": "https://x.dev"}))
-    feed.ingest(event("result", tool="browser", text=json.dumps({"error": "timed out"})))
+    feed.ingest(event("tool", tool="browser_run", tool_args={"action": "open", "url": "https://x.dev"}))
+    feed.ingest(event("result", tool="browser_run", text=json.dumps({"error": "timed out"})))
     feed.ingest(event("stream", kind="reasoning", text="hmm"))
     feed.ingest(event("stream", kind="content", text="All **do"))
     cursor = feed.seq
@@ -122,10 +124,11 @@ def test_feed_condenses_events_and_grows_streamed_text_in_place():
     assert len(update) == 1 and update[0]["text"] == "All **done**"
     feed.ingest(event("done", text="All **done**"))
     feed.reply("All **done**")  # the same answer through send_func
-    assert [(i["kind"], i["text"]) for i in feed.items.values()] == [
-        ("you", "build it"), ("tool", "$ npm run build"), ("ok", "built ok"),
-        ("tool", "browser open https://x.dev"), ("error", "timed out"), ("answer", "All done"),
-    ]
+    items = list(feed.items.values())
+    assert [i["kind"] for i in items] == ["you", "tool", "tool", "answer"]
+    assert [(i["label"], i["detail"], i["state"], i["out"]) for i in items[1:3]] == [
+        ("Run", "npm run build", "ok", "built ok"), ("Browser run", "open x.dev", "error", "timed out")]
+    assert (items[0]["text"], items[3]["text"]) == ("build it", "All done")
     assert feed.agents["orchestrator"]["status"] == "done"
 
 
@@ -147,7 +150,7 @@ def test_feed_long_poll_wakes_on_activity_and_prompts(app):
         await asyncio.sleep(0.05)
         await activity_tracker.get_tracker().emit("command", "orchestrator", "Command", "", {"command": "ls"})
         second = await asyncio.wait_for(waiting, 2)
-        assert [i["text"] for i in second["items"]] == ["$ ls"]
+        assert [i["text"] for i in second["items"]] == ["Run ls"]
 
         waiting = asyncio.create_task(poll(client, auth, second, wait=10))
         await asyncio.sleep(0.05)
@@ -199,27 +202,66 @@ def test_message_starts_adds_or_answers(app, monkeypatch):
     drive(app, scenario)
 
 
-def test_transcribe_wraps_pcm_and_cleans_up(app, monkeypatch):
-    import wave
+def test_parallel_calls_each_get_their_own_result():
+    feed = g2_api.Feed()
+    for query in ("one", "two"):
+        feed.ingest(event("tool", tool="web_search", tool_args={"query": query}))
+    feed.ingest(event("command", command="ls"))
+    feed.ingest(event("result", tool="execute_command", text='{"stdout": "files"}'))
+    feed.ingest(event("result", tool="web_search", text='{"text": "first"}'))
+    assert [(i["detail"], i["state"], i["out"]) for i in feed.items.values()] == [
+        ("one", "ok", "first"), ("two", "running", ""), ("ls", "ok", "files")]
 
-    seen = {}
 
-    async def fake(path, language=None):
-        with wave.open(path) as w:
-            seen.update(path=path, rate=w.getframerate(), frames=w.getnframes())
-        return "hello clai"
+def test_steps_read_like_words():
+    assert g2_api.tool_step("web_search", {"query": "g2 sdk", "limit": 5}) == ("Search the web", "g2 sdk")
+    assert g2_api.tool_step("read_file", {"path": "/a/b/config.py"}) == ("Read", "config.py")
+    assert g2_api.tool_step("my_new_tool", {"x": "1"}) == ("My new tool", "1")
+    assert g2_api.tool_step("list_cron", None) == ("List cron", "")
 
-    monkeypatch.setattr(g2_api.speech_to_text, "transcribe", fake)
+
+def test_live_dictation_grows_and_survives_retries(app, monkeypatch):
+    calls = []
+    monkeypatch.setattr(g2_api.speech_to_text, "_transcribe_window",
+                        lambda pcm, language, beam, hint: calls.append((len(pcm), beam)) or f"{len(pcm)} bytes")
 
     async def scenario(client):
         auth = await paired(client)
+
+        async def send(start, size, final=0, id="session-1"):
+            res = await client.post("/api/g2/dictate", params={"id": id, "from": start, "final": final},
+                                    data=b"\0\1" * (size // 2), headers=auth)
+            return res.status, (await res.json()).get("text")
+
+        assert await send(0, 1000) == (200, "")  # too short to say anything yet
+        assert await send(1000, 31000) == (200, "32000 bytes")
+        assert await send(1000, 31000) == (200, "32000 bytes")  # the phone retried
+        assert (await send(99000, 1000))[0] == 409  # a gap: audio went missing
+        assert await send(32000, 0, final=1) == (200, "32000 bytes")
+        assert [beam for _, beam in calls] == [1, 1, 5]
+        assert (await send(32000, 1000))[0] == 409  # finished, so it is gone
+        assert (await send(0, 1000, id="../x"))[0] == 400
         res = await client.post("/api/g2/transcribe", data=b"\0\1" * 16000, headers=auth)
-        assert (await res.json())["text"] == "hello clai"
-        assert seen["rate"] == 16000 and seen["frames"] == 16000 and not os.path.exists(seen["path"])
-        res = await client.post("/api/g2/transcribe", data=b"\0\0" * 10, headers=auth)
-        assert (await res.json())["text"] == ""
+        assert (await res.json())["text"] == "32000 bytes"
 
     drive(app, scenario)
+
+
+def test_long_dictation_settles_older_audio_at_a_pause(monkeypatch):
+    import numpy as np
+
+    rate = g2_api.speech_to_text.SAMPLE_RATE
+    audio = np.full(rate * 40, 8000, np.int16)
+    audio[rate * 20: rate * 20 + rate // 2] = 0  # a pause at 20 s
+    seen = []
+    monkeypatch.setattr(g2_api.speech_to_text, "_transcribe_window",
+                        lambda pcm, *_: seen.append(len(pcm) / 2 / rate) or f"part{len(seen)}")
+    live = g2_api.speech_to_text.Dictation()
+    live.pcm.extend(audio.tobytes())
+    assert live.text() == "part1 part2"
+    assert 20 <= seen[0] <= 20.5 and seen[0] + seen[1] == 40
+    live.text()
+    assert len(seen) == 3  # the settled part isn't transcribed again
 
 
 def test_dashboard_pages_require_a_login():

@@ -1,11 +1,12 @@
 import { waitForEvenAppBridge } from '@evenrealities/even_hub_sdk'
 import { ApiError, createApi, normalizeServer, pair, type Api, type FeedState } from './api'
-import { App, type Frame } from './app'
+import { App } from './app'
 import { Glasses } from './glasses'
+import { message } from './views'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 const POLL_S = 20
-const UNPAIRED: Frame = { header: 'Clai', body: 'Not paired yet.\nOpen Clai in the Even app on your phone.', footer: 'Double-tap to close' }
+const UNPAIRED = message('Not paired yet.\nOpen Clai in the Even app on your phone.')
 
 const bridge = await waitForEvenAppBridge()
 const glasses = new Glasses(bridge)
@@ -19,12 +20,12 @@ const app = new App(
     // Follows whichever server is paired right now.
     feed: (last, wait) => (api ?? needsPairing()).feed(last, wait),
     message: (text, mode) => (api ?? needsPairing()).message(text, mode),
-    transcribe: (pcm) => (api ?? needsPairing()).transcribe(pcm),
+    dictate: (...audio) => (api ?? needsPairing()).dictate(...audio),
     answer: (id, answer) => (api ?? needsPairing()).answer(id, answer),
     stop: () => (api ?? needsPairing()).stop(),
   },
   glasses.mic,
-  (frame) => glasses.draw(api ? frame : UNPAIRED),
+  (layout) => glasses.draw(api ? layout : UNPAIRED),
   glasses.exit,
 )
 
@@ -108,7 +109,7 @@ $('unpair').addEventListener('click', () => void unpair())
 glasses.listen(app, () => { session++ })
 try { connection = { ...connection, ...JSON.parse(await bridge.getLocalStorage('connection')) } } catch { /* first launch */ }
 $<HTMLInputElement>('server').value = connection.server || import.meta.env.VITE_TALOS_URL || ''
-await glasses.open(connection.token ? app.frame() : UNPAIRED)
+await glasses.open(connection.token ? app.layout() : UNPAIRED)
 setInterval(() => app.tick(), 1000)
 if (connection.token) connect()
 else showPhone()

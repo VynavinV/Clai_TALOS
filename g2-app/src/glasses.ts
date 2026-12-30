@@ -3,23 +3,21 @@ import {
   AudioInputSource, OsEventTypeList, StartUpPageCreateResult,
   type EvenAppBridge, type RebuildPageContainer,
 } from '@evenrealities/even_hub_sdk'
-import { MENU, type App, type Frame, type Mic } from './app'
+import { MENU, type App, type Mic } from './app'
+import { LOGO, structure, type Layout } from './layout'
+import logo from './logo.png?inline'
 
-const AREAS = [
-  { key: 'header', containerID: 1, containerName: 'header', yPosition: 0, height: 36 },
-  { key: 'body', containerID: 2, containerName: 'body', yPosition: 40, height: 206 },
-  { key: 'footer', containerID: 3, containerName: 'footer', yPosition: 250, height: 36 },
-] as const
+const LOGO_BOX = { containerID: 20, containerName: 'logo', width: LOGO, height: LOGO }
 
-const brightness = (key: keyof Frame, frame: Frame) => (key === 'footer' && !frame.bright ? 2 : 4)
-
-function page(frame: Frame) {
+function page({ areas, logo }: Layout) {
   return {
-    containerTotalNum: AREAS.length,
-    textObject: AREAS.map(({ key, ...area }) => ({
-      ...area, xPosition: 4, width: 568, borderWidth: 0, borderColor: 0, paddingLength: 4,
-      textColor: brightness(key, frame), isEventCapture: key === 'body' ? 1 : 0, content: (frame[key] || ' ').slice(0, 1000),
+    containerTotalNum: areas.length + (logo ? 1 : 0),
+    textObject: areas.map((a, i) => ({
+      containerID: i + 1, containerName: a.id, xPosition: a.x, yPosition: a.y, width: a.w, height: a.h,
+      paddingLength: a.pad, borderWidth: a.border ? 1 : 0, borderColor: a.border, borderRadius: a.border ? 8 : 0,
+      textColor: a.bright, isEventCapture: a.capture ? 1 : 0, content: (a.text || ' ').slice(0, 1000),
     })),
+    imageObject: logo ? [{ ...LOGO_BOX, xPosition: logo.x, yPosition: logo.y }] : [],
     // Must be sent with every rebuild: leaving it out clears the menu.
     menuObject: { menuItems: [
       { itemName: 'Read full output', itemID: MENU.read },
@@ -28,13 +26,16 @@ function page(frame: Frame) {
   } as unknown as RebuildPageContainer
 }
 
+const logoBytes = async () => Array.from(new Uint8Array(await (await fetch(logo)).arrayBuffer()))
+
 /** One slow Bluetooth hop must not freeze the app. */
 const limit = <T>(work: Promise<T>, fallback: T, ms = 5000): Promise<T> =>
   Promise.race([work.catch(() => fallback), new Promise<T>((done) => setTimeout(() => done(fallback), ms))])
 
 export class Glasses {
-  private wanted: Frame = { header: 'Clai', body: ' ', footer: ' ' }
-  private shown: Frame | null = null
+  private wanted: Layout = { areas: [] }
+  private shown: Layout | null = null
+  private logoDue = false
   private queue: Promise<unknown> = Promise.resolve()
   private drawing = false
 
@@ -47,18 +48,24 @@ export class Glasses {
     return next
   }
 
-  async open(frame: Frame): Promise<void> {
-    this.wanted = frame
+  async open(layout: Layout): Promise<void> {
+    this.wanted = layout
     await this.serial(async () => {
-      const result = await limit(this.bridge.createStartUpPageContainer(page(frame) as any), StartUpPageCreateResult.invalid, 10_000)
+      const result = await limit(this.bridge.createStartUpPageContainer(page(layout) as any), StartUpPageCreateResult.invalid, 10_000)
       // The page already exists when the phone moved us to another WebView.
-      const ok = result === StartUpPageCreateResult.success || await limit(this.bridge.rebuildPageContainer(page(frame)), false)
-      this.shown = ok ? { ...frame } : null
+      const ok = result === StartUpPageCreateResult.success || await limit(this.bridge.rebuildPageContainer(page(layout)), false)
+      this.built(ok ? layout : null)
     })
+    this.draw(this.wanted)
   }
 
-  draw = (frame: Frame): void => {
-    this.wanted = frame
+  private built(layout: Layout | null): void {
+    this.shown = layout && { ...layout, areas: layout.areas.map((a) => ({ ...a })) }
+    this.logoDue = !!layout?.logo
+  }
+
+  draw = (layout: Layout): void => {
+    this.wanted = layout
     if (this.drawing) return
     this.drawing = true
     void this.serial(async () => {
@@ -66,24 +73,33 @@ export class Glasses {
     })
   }
 
-  /** Send only the areas that changed; the newest frame always wins. */
+  /** Send only what changed; the newest layout always wins. */
   private async flush(): Promise<void> {
     for (let sent = true; sent;) {
       sent = false
-      if (!this.shown) {
-        const frame = this.wanted
-        if (!(await limit(this.bridge.rebuildPageContainer(page(frame)), false))) return
-        this.shown = { ...frame }
+      if (!this.shown || structure(this.shown) !== structure(this.wanted)) {
+        const layout = this.wanted
+        const ok = await limit(this.bridge.rebuildPageContainer(page(layout)), false)
+        this.built(ok ? layout : null)
+        if (!ok) return // the next draw tries again
+        sent = true
+        continue
       }
-      for (const { key, containerID, containerName } of AREAS) {
-        const content = this.wanted[key] || ' '
-        const textColor = brightness(key, this.wanted)
-        if (this.shown[key] === content && textColor === brightness(key, this.shown)) continue
-        const ok = await limit(this.bridge.textContainerUpgrade(
-          { containerID, containerName, content, textColor, contentOffset: 0, contentLength: 0 } as any), false)
+      for (const [i, shown] of this.shown.areas.entries()) {
+        const { text, bright } = this.wanted.areas[i]
+        if (shown.text === text && shown.bright === bright) continue
+        const ok = await limit(this.bridge.textContainerUpgrade({
+          containerID: i + 1, containerName: shown.id, content: text || ' ', textColor: bright, contentOffset: 0, contentLength: 0,
+        } as any), false)
         if (!ok) { this.shown = null; return } // redraw from scratch next time
-        this.shown[key] = content
-        if (key === 'footer') this.shown.bright = textColor === 4
+        Object.assign(shown, { text, bright })
+        sent = true
+        if (structure(this.shown) !== structure(this.wanted)) break
+      }
+      // Pictures are slow, so the logo waits until every word is up.
+      if (!sent && this.logoDue) {
+        this.logoDue = false
+        await limit(this.bridge.updateImageRawData({ ...LOGO_BOX, imageData: await logoBytes() } as any), null as any)
         sent = true
       }
     }

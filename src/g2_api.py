@@ -8,7 +8,8 @@ Endpoints for the G2 app (bearer token, except pairing):
     POST /api/g2/pair        {code}           -> {token}
     GET  /api/g2/feed        ?since&sig&wait  -> long-poll: items, agents, prompts
     POST /api/g2/message     {text, mode}     mode: replace | add
-    POST /api/g2/transcribe  raw PCM s16le 16 kHz mono -> {text}
+    POST /api/g2/dictate     ?id&from&final  new PCM s16le 16 kHz mono -> {text}
+    POST /api/g2/transcribe  the whole recording at once (app 0.1.0)
     POST /api/g2/prompt      {id, answer}     answer: yes | no
     POST /api/g2/stop
 
@@ -28,9 +29,7 @@ import logging
 import os
 import re
 import secrets
-import tempfile
 import time
-import wave
 
 from aiohttp import web
 
@@ -48,9 +47,9 @@ logger = logging.getLogger("talos.g2")
 PAIR_CODE_TTL_S = 600
 PAIR_MAX_ATTEMPTS = 5
 MAX_MESSAGE_CHARS = 4000
-SAMPLE_RATE = 16000
-MIN_AUDIO_BYTES = SAMPLE_RATE * 2 * 3 // 10  # 0.3 s
-MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 90       # 90 s
+MAX_AUDIO_BYTES = speech_to_text.BYTES_PER_S * 130
+DICTATION_IDLE_S = 120
+MAX_DICTATIONS = 4
 MAX_ITEM_CHARS = 1500
 MAX_WAIT_S = 25.0
 AGENT_LINGER_S = 300
@@ -71,16 +70,46 @@ _MD_MARKS = re.compile(r"(\*\*|__|`{1,3}|^#{1,6}\s+)", re.M)
 def plain(text: str, limit: int = MAX_ITEM_CHARS) -> str:
     """Strip markdown the glasses can't render and cap the length."""
     text = _MD_MARKS.sub("", _MD_LINK.sub(r"\1", str(text or "")))
+    text = re.sub(r"^\s*[-*+]\s+", "• ", text, flags=re.M)
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{2,}", "\n", text).strip()
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def tool_line(tool: str, args: dict) -> str:
-    """`browser open https://…`: the tool name and its first few values."""
-    values = [re.sub(r"\s+", " ", str(v)).strip() for v in (args or {}).values()]
+# What a tool is doing, in the words you'd use, and the argument worth showing.
+_STEPS = {
+    "web_search": ("Search the web", ("query",)),
+    "scrape_url": ("Read page", ("url",)),
+    "read_file": ("Read", ("path",)),
+    "write_file": ("Write", ("path",)),
+    "edit_file": ("Edit", ("path",)),
+    "email_execute": ("Email", ("action", "query", "subject")),
+    "google_execute": ("Google", ("action", "query")),
+    "homeassistant_execute": ("Smart home", ("action", "entity_id")),
+    "send_telegram_message": ("Message you", ("message", "text")),
+    "send_telegram_photo": ("Send photo", ("caption", "path")),
+    "send_telegram_document": ("Send file", ("caption", "path")),
+    "send_telegram_screenshot": ("Send screenshot", ("caption",)),
+    "send_voice_message": ("Send voice message", ("text",)),
+    "search_memories": ("Search memory", ("query",)),
+    "save_memory": ("Remember", ("content", "text")),
+    "schedule_cron": ("Schedule", ("name",)),
+    "panel_popup": ("Ask you", ("question", "title")),
+    "subagent_status": ("Check on agents", ()),
+}
+
+
+def tool_step(tool: str, args: dict) -> tuple[str, str]:
+    """("Search the web", "even g2 sdk")"""
+    args = args or {}
+    label, keys = _STEPS.get(tool, (tool.removesuffix("_execute").replace("_", " ").capitalize(), tuple(args)))
+    values = [re.sub(r"\s+", " ", str(args.get(k) or "")).strip() for k in keys]
     detail = " ".join(v for v in values if v)
-    return plain(f"{tool} {detail}", 200)
+    # Paths and addresses: the end of one and the site of the other say it all.
+    detail = re.sub(r"https?://(?:www\.)?([^/\s]+)\S*", r"\1", detail)
+    if tool in ("read_file", "write_file", "edit_file"):
+        detail = detail.rsplit("/", 1)[-1]
+    return label, plain(detail, 160)
 
 
 def result_line(text: str) -> tuple[bool, str]:
@@ -125,6 +154,7 @@ class Feed:
         self.items: collections.OrderedDict[int, dict] = collections.OrderedDict()
         self.agents: dict[str, dict] = {}
         self._open_text: dict[str, int] = {}
+        self._open_steps: dict[str, list[tuple[str, int]]] = {}
         self._max = max_items
         self._waiters: set[asyncio.Event] = set()
 
@@ -134,15 +164,36 @@ class Feed:
         for event in self._waiters:
             event.set()
 
-    def push(self, agent: str, kind: str, text: str, ts: float | None = None) -> dict:
+    def push(self, agent: str, kind: str, text: str, ts: float | None = None, **fields) -> dict:
         self.seq += 1
         item = {"id": self.seq, "n": self.seq, "agent": agent, "kind": kind,
-                "text": str(text)[:MAX_ITEM_CHARS], "ts": ts or time.time()}
+                "text": str(text)[:MAX_ITEM_CHARS], "ts": ts or time.time(), **fields}
         self.items[item["id"]] = item
         while len(self.items) > self._max:
             self.items.popitem(last=False)
         self._wake()
         return item
+
+    def _update(self, item: dict, **fields) -> None:
+        self.seq += 1
+        item.update(n=self.seq, **fields)
+        self._wake()
+
+    def _step(self, agent: str, tool: str, label: str, detail: str, ts: float) -> None:
+        item = self.push(agent, "tool", f"{label} {detail}".strip(), ts, label=label, detail=detail, state="running", out="")
+        self._open_steps.setdefault(agent, []).append((tool, item["id"]))
+
+    def _finish_step(self, agent: str, tool: str, ok: bool, out: str, ts: float) -> None:
+        """A result belongs to the oldest unfinished call of the same tool."""
+        steps = self._open_steps.get(agent, [])
+        match = next((s for s in steps if s[0] == tool), None)
+        item = self.items.get(match[1]) if match else None
+        if match:
+            steps.remove(match)
+        if item is not None:
+            self._update(item, state="ok" if ok else "error", out=out)
+        elif not ok:
+            self.push(agent, "error", out, ts)
 
     def _touch(self, agent_id: str, ts: float, status: str, line: str, parent: str = "") -> None:
         agent = self.agents.get(agent_id)
@@ -157,10 +208,7 @@ class Feed:
             self._open_text[agent] = self.push(agent, "text", text, ts)["id"]
             return
         # Keep the end: that is the part still being written.
-        item["text"] = (item["text"] + text)[-MAX_ITEM_CHARS:]
-        self.seq += 1
-        item["n"] = self.seq
-        self._wake()
+        self._update(item, text=(item["text"] + text)[-MAX_ITEM_CHARS:])
 
     def ingest(self, event: dict) -> None:
         kind, agent, ts = event["type"], event["agent"], event["ts"]
@@ -181,19 +229,18 @@ class Feed:
             self._wake()
             return
         elif kind == "command":
-            line = plain(extra.get("command", ""), 300)
-            self._touch(agent, ts, "running", f"$ {line}"[:80], parent)
-            self.push(agent, "tool", f"$ {line}", ts)
+            self._touch(agent, ts, "running", "Run", parent)
+            self._step(agent, "execute_command", "Run", plain(extra.get("command", ""), 300), ts)
         elif kind == "tool":
             if extra.get("tool"):
-                line = tool_line(extra["tool"], extra.get("tool_args") or {})
-                self._touch(agent, ts, "running", line[:80], parent)
-                self.push(agent, "tool", line, ts)
+                label, detail = tool_step(extra["tool"], extra.get("tool_args") or {})
+                self._touch(agent, ts, "running", label, parent)
+                self._step(agent, extra["tool"], label, detail, ts)
         elif kind == "spawn":
-            self.push(agent, "tool", plain(f"started agent {event.get('detail', '')}", 200), ts)
+            self._step(agent, "spawn_subagent", "Start agent", plain(event.get("detail", ""), 160), ts)
         elif kind == "result":
             ok, line = result_line(extra.get("text", ""))
-            self.push(agent, "ok" if ok else "error", line, ts)
+            self._finish_step(agent, extra.get("tool", ""), ok, line, ts)
         elif kind == "blocked":
             self.push(agent, "error", plain(event.get("detail", ""), 300), ts)
         elif kind == "error":
@@ -205,12 +252,11 @@ class Feed:
             if answer:
                 item = self.items.get(self._open_text.get(agent, -1))
                 if item is not None:
-                    self.seq += 1
-                    item.update(n=self.seq, kind="answer", text=answer)
-                    self._wake()
+                    self._update(item, kind="answer", text=answer)
                 else:
                     self.push(agent, "answer", answer, ts)
             self._touch(agent, ts, "done", "Finished", parent)
+            self._open_steps.pop(agent, None)
         # Anything that isn't more streamed text closes the open paragraph.
         self._open_text.pop(agent, None)
 
@@ -281,6 +327,31 @@ class Feed:
 
 
 feed = Feed()
+
+
+_speech_warmed = False
+
+
+async def _warm_speech() -> None:
+    """Load the speech model once glasses connect, so the first words of the
+    first dictation don't wait for it."""
+    global _speech_warmed
+    if _speech_warmed:
+        return
+    _speech_warmed = True
+    try:
+        await asyncio.to_thread(speech_to_text._load_engine)
+    except Exception as exc:
+        logger.warning("speech model not ready: %s", exc)
+
+
+_background: set[asyncio.Task] = set()
+
+
+def _spawn(work) -> None:
+    task = asyncio.create_task(work)
+    _background.add(task)
+    task.add_done_callback(_background.discard)
 
 
 async def _collect() -> None:
@@ -410,9 +481,6 @@ async def _body(request) -> dict:
 # Runs
 # ---------------------------------------------------------------------------
 
-_run_tasks: set[asyncio.Task] = set()
-
-
 def _telegram_bot():
     env = _deps["read_env"]()
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -484,6 +552,7 @@ async def handle_feed(request):
     if request.query.get("boot") != feed.boot:
         cursor = 0  # TALOS restarted (or first poll): old cursors mean nothing
         wait_s = 0
+        _spawn(_warm_speech())
     return web.json_response(await feed.wait(cursor, request.query.get("sig", ""), wait_s))
 
 
@@ -504,37 +573,76 @@ async def handle_message(request):
         feed.push("orchestrator", "you", plain(text))
         return web.json_response({"ok": True, "result": "added"})
 
-    task = asyncio.create_task(_run(user_id, text))
-    _run_tasks.add(task)
-    task.add_done_callback(_run_tasks.discard)
+    _spawn(_run(user_id, text))
     return web.json_response({"ok": True, "result": "started"}, status=202)
 
 
-async def handle_transcribe(request):
-    if (request.content_length or 0) > MAX_AUDIO_BYTES:
-        return _error("That recording is too long.", 413)
-    pcm = await request.read()
-    if len(pcm) > MAX_AUDIO_BYTES:
-        return _error("That recording is too long.", 413)
-    if len(pcm) < MIN_AUDIO_BYTES:
-        return web.json_response({"ok": True, "text": ""})
-    fd, path = tempfile.mkstemp(suffix=".wav")
-    os.close(fd)
+_dictations: dict[str, dict] = {}
+
+
+def _new_dictation() -> speech_to_text.Dictation:
+    # Naming the assistant stops "Hey Clai" from being heard as "Hey Clay".
+    return speech_to_text.Dictation(hint="Hey Clai, can you help me with this?")
+
+
+async def _speech(work):
+    """Run a transcription off the event loop, with errors the app can show."""
     try:
-        with wave.open(path, "wb") as out:
-            out.setnchannels(1)
-            out.setsampwidth(2)
-            out.setframerate(SAMPLE_RATE)
-            out.writeframes(pcm[: len(pcm) // 2 * 2])
-        text = await speech_to_text.transcribe(path, language="en")
+        return web.json_response({"ok": True, "text": await asyncio.to_thread(work)})
     except speech_to_text.SpeechToTextUnavailable as exc:
         return _error(str(exc), 503)
     except Exception:
         logger.exception("G2 transcription failed")
         return _error("Transcription failed. Check the TALOS logs.", 500)
-    finally:
-        os.unlink(path)
-    return web.json_response({"ok": True, "text": text})
+
+
+async def handle_dictate(request):
+    """One step of a live dictation: append new audio, return the text so far.
+
+    `from` is where this audio starts, so a request the phone retries after a
+    dropped connection doesn't add the same words twice.
+    """
+    now = time.monotonic()
+    for key in [k for k, d in _dictations.items() if now - d["used"] > DICTATION_IDLE_S]:
+        del _dictations[key]
+    session_id = request.query.get("id", "")
+    try:
+        start = int(request.query.get("from", "0"))
+    except ValueError:
+        start = -1
+    if not re.fullmatch(r"[\w-]{8,64}", session_id) or start < 0:
+        return _error("id and from are required", 400)
+
+    audio = await request.read()
+    session = _dictations.get(session_id)
+    if session is None:
+        if start:
+            return _error("That recording was lost. Try again.", 409)
+        while len(_dictations) >= MAX_DICTATIONS:
+            del _dictations[min(_dictations, key=lambda k: _dictations[k]["used"])]
+        session = _dictations[session_id] = {"live": _new_dictation(), "lock": asyncio.Lock(), "used": now}
+    session["used"] = now
+    final = request.query.get("final") == "1"
+    async with session["lock"]:
+        pcm = session["live"].pcm
+        if start > len(pcm):
+            return _error("That recording was lost. Try again.", 409)
+        if start + len(audio) > MAX_AUDIO_BYTES:
+            return _error("That recording is too long.", 413)
+        pcm[start:] = audio
+        response = await _speech(lambda: session["live"].text(final))
+    if final:
+        _dictations.pop(session_id, None)
+    return response
+
+
+async def handle_transcribe(request):
+    pcm = await request.read()
+    if len(pcm) > MAX_AUDIO_BYTES:
+        return _error("That recording is too long.", 413)
+    dictation = _new_dictation()
+    dictation.pcm.extend(pcm)
+    return await _speech(lambda: dictation.text(final=True))
 
 
 async def handle_prompt(request):
@@ -588,8 +696,9 @@ def setup_routes(app: web.Application, *, require_auth, require_auth_csrf, read_
     app.router.add_post("/api/g2/pair", _app_route(handle_pair, needs_token=False))
     app.router.add_get("/api/g2/feed", _app_route(handle_feed))
     app.router.add_post("/api/g2/message", _app_route(handle_message))
+    app.router.add_post("/api/g2/dictate", _app_route(handle_dictate))
     app.router.add_post("/api/g2/transcribe", _app_route(handle_transcribe))
     app.router.add_post("/api/g2/prompt", _app_route(handle_prompt))
     app.router.add_post("/api/g2/stop", _app_route(handle_stop))
-    for path in ("pair", "feed", "message", "transcribe", "prompt", "stop"):
+    for path in ("pair", "feed", "message", "dictate", "transcribe", "prompt", "stop"):
         app.router.add_route("OPTIONS", f"/api/g2/{path}", _preflight)

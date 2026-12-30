@@ -2,11 +2,9 @@
  *  scrolls in a way we didn't choose. */
 import { getTextWidth, pxTruncate } from '@evenrealities/pretext'
 
-export const WIDTH = 560
-export const BODY_LINES = 7
 
 /** Break text into lines no wider than `width`. */
-export function wrap(text: string, width = WIDTH): string[] {
+export function wrap(text: string, width: number): string[] {
   const out: string[] = []
   for (const paragraph of text.split('\n')) {
     let line = ''
@@ -28,14 +26,23 @@ export function wrap(text: string, width = WIDTH): string[] {
   return out
 }
 
-export function pages(text: string, lines = BODY_LINES): string[] {
-  const all = wrap(text)
+export function pages(text: string, width: number, lines: number): string[] {
+  const all = wrap(text, width)
   const out: string[] = []
   for (let i = 0; i < all.length; i += lines) out.push(all.slice(i, i + lines).join('\n'))
   return out
 }
 
-export const oneLine = (text: string, width = WIDTH) => pxTruncate(text.replace(/\s+/g, ' ').trim(), width)
+/** `keep` leaves spacing alone, for lines that are already laid out. */
+export const oneLine = (text: string, width: number, keep = false) =>
+  pxTruncate(keep ? text.replace(/\n/g, ' ').trimEnd() : text.replace(/\s+/g, ' ').trim(), width)
+
+/** The glasses only align left, so other alignments are made of spaces. */
+const SPACE = getTextWidth(' ')
+const indent = (text: string, px: number) => ' '.repeat(Math.max(0, Math.floor(px / SPACE))) + text
+export const right = (text: string, width: number) => indent(text, width - getTextWidth(text))
+export const center = (text: string, width: number) =>
+  text.split('\n').map((line) => indent(line, (width - getTextWidth(line)) / 2)).join('\n')
 
 /** Coarse on purpose: every change is a Bluetooth write. */
 export function duration(seconds: number): string {

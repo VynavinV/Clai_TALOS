@@ -38,12 +38,16 @@ It shares nothing with the Meta glasses app in `android/`.
 
 ## Controls
 
-| Gesture | Live screen | Reading | Question |
-|---|---|---|---|
-| Tap | Talk | Talk | Pick the marked answer |
-| Swipe | Switch agent | Turn page | Move between pages and answers |
-| Double-tap | Close | Back | Leave it unanswered |
-| Tap, then hold | Menu: read full output, stop everything | Same | Same |
+| Gesture | Home | Agents working | Talking | Reading | Question |
+|---|---|---|---|---|---|
+| Tap | Talk | Talk | Done | Talk | Pick the marked answer |
+| Swipe | Open the last answer | Switch agent | | Turn page | Move between pages and answers |
+| Double-tap | Close | Close | Cancel | Back | Leave it unanswered |
+
+Tap, then hold opens a menu anywhere: read full output, stop everything.
+
+While you talk, your words appear as TALOS hears them and the bars show how
+loud you are. Nothing is sent until you confirm the text.
 
 Questions start on "no" and ignore taps for the first second, so a stray tap
 can't approve anything.

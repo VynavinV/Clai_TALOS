@@ -1,7 +1,11 @@
 /** Client for TALOS's /api/g2. */
 
-export type ItemKind = 'you' | 'tool' | 'ok' | 'error' | 'text' | 'answer'
-export interface Item { id: number; n: number; agent: string; kind: ItemKind; text: string; ts: number }
+export type ItemKind = 'you' | 'tool' | 'error' | 'text' | 'answer'
+export interface Item {
+  id: number; n: number; agent: string; kind: ItemKind; text: string; ts: number
+  /** Tool steps only: "Search the web", "g2 sdk", how it went, what came back. */
+  label?: string; detail?: string; state?: 'running' | 'ok' | 'error'; out?: string
+}
 export interface Agent {
   id: string; name: string; parent: string; line: string
   status: 'running' | 'done' | 'failed' | 'stopped'
@@ -20,7 +24,9 @@ export class ApiError extends Error {
 export interface Api {
   feed(last: FeedState | null, wait: number): Promise<FeedState>
   message(text: string, mode: 'replace' | 'add'): Promise<{ result: 'started' | 'added' | 'answered' }>
-  transcribe(pcm: Uint8Array): Promise<string>
+  /** Add audio to recording `id` at byte `from`; returns everything heard so
+   *  far. Safe to repeat. Status 409 means: start over from byte 0. */
+  dictate(id: string, from: number, pcm: Uint8Array, final: boolean): Promise<string>
   answer(id: string, answer: 'yes' | 'no'): Promise<void>
   stop(): Promise<{ run_stopped: boolean; agents_stopped: number }>
 }
@@ -61,9 +67,10 @@ export function createApi(server: string, token: string): Api {
       since: String(last?.seq ?? 0), sig: last?.sig ?? '', boot: last?.boot ?? '', wait: String(wait),
     })}`, (wait + 15) * 1000),
     message: (text, mode) => post('message', { text, mode }),
-    transcribe: async (pcm) => (await request(`${server}/api/g2/transcribe`, {
-      method: 'POST', headers: { ...auth, 'Content-Type': 'application/octet-stream' }, body: pcm as BodyInit,
-    }, 90_000)).text,
+    dictate: async (id, from, pcm, final) => (await request(
+      `${server}/api/g2/dictate?${new URLSearchParams({ id, from: String(from), final: final ? '1' : '0' })}`,
+      { method: 'POST', headers: { ...auth, 'Content-Type': 'application/octet-stream' }, body: pcm as BodyInit },
+      final ? 60_000 : 20_000)).text,
     answer: async (id, answer) => { await post('prompt', { id, answer }) },
     stop: () => post('stop', {}),
   }
