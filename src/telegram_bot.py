@@ -32,6 +32,7 @@ import gateway
 import dynamic_tools
 import model_router
 import core
+import g2_api
 import mobile_api
 import google_integration
 import homeassistant
@@ -3264,6 +3265,12 @@ async def handle_docs_page(request):
     return _serve_auth_page(request, "docs.html")
 
 
+async def handle_g2_page(request):
+    if not validate_session(request.cookies.get(SESSION_COOKIE)):
+        return web.HTTPFound("/")
+    return _serve_auth_page(request, "g2.html")
+
+
 @require_auth
 async def handle_projects_page(request):
     return _serve_auth_page(request, "projects.html")
@@ -5240,6 +5247,14 @@ async def main():
         require_auth_csrf=require_auth_csrf,
         read_env=_read_env_file,
         write_env=_write_env_file,
+        request_origin=_request_origin,
+    )
+    web_app.router.add_get("/g2", handle_g2_page)
+    g2_api.setup_routes(
+        web_app,
+        require_auth=require_auth,
+        require_auth_csrf=require_auth_csrf,
+        read_env=_read_env_file,
         request_origin=_request_origin,
     )
     whatsapp_bot.setup_routes(web_app)

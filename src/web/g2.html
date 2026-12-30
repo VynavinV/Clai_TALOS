@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="csrf-token" content="{{CSRF_TOKEN}}">
+<title>{{BOT_NAME}} — Even G2</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0a0a0f; color: #e0e0e0; min-height: 100vh; display: flex; }
+  .sidebar { width: 220px; background: rgba(255,255,255,0.02); border-right: 1px solid rgba(255,255,255,0.06); padding: 1.5rem 0; display: flex; flex-direction: column; position: fixed; top: 0; left: 0; bottom: 0; z-index: 10; }
+  .sidebar-brand { display: flex; align-items: center; gap: 0.7rem; padding: 0 1.2rem; margin-bottom: 2rem; }
+  .sidebar-brand img { width: 36px; height: 36px; border-radius: 50%; border: 1px solid rgba(99,179,237,0.3); }
+  .sidebar-brand span { font-size: 1rem; font-weight: 600; color: #fff; }
+  .nav-items { flex: 1; }
+  .nav-item { display: flex; align-items: center; gap: 0.7rem; padding: 0.65rem 1.2rem; font-size: 0.85rem; color: #888; text-decoration: none; transition: all 0.15s; border-left: 3px solid transparent; }
+  .nav-item:hover { color: #ccc; background: rgba(255,255,255,0.03); }
+  .nav-item.active { color: #63b3ed; background: rgba(99,179,237,0.06); border-left-color: #63b3ed; }
+  .nav-item .icon { width: 18px; text-align: center; font-size: 0.9rem; }
+  .nav-bottom { padding: 0 1.2rem; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 1rem; }
+  .main { margin-left: 220px; flex: 1; padding: 2rem 2.5rem; max-width: 700px; }
+  .page-title { font-size: 1.5rem; font-weight: 600; color: #fff; margin-bottom: 0.3rem; }
+  .page-sub { font-size: 0.85rem; color: #666; margin-bottom: 2rem; }
+
+  .key-list { display: flex; flex-direction: column; gap: 0.75rem; margin-bottom: 1.5rem; }
+  .key-item { padding: 1rem 1.2rem; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; }
+  .key-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem; }
+  .key-label { font-size: 0.9rem; font-weight: 500; }
+  .badge-set { font-size: 0.68rem; padding: 0.15rem 0.5rem; border-radius: 20px; background: rgba(72,187,120,0.15); color: #48bb78; border: 1px solid rgba(72,187,120,0.3); text-transform: uppercase; letter-spacing: 0.05em; }
+  .badge-unset { font-size: 0.68rem; padding: 0.15rem 0.5rem; border-radius: 20px; background: rgba(245,101,101,0.15); color: #f56565; border: 1px solid rgba(245,101,101,0.3); text-transform: uppercase; letter-spacing: 0.05em; }
+  .key-input { width: 100%; padding: 0.55rem 0.8rem; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; color: #e0e0e0; font-size: 0.85rem; font-family: monospace; outline: none; transition: border-color 0.2s; }
+  .key-input:focus { border-color: rgba(99,179,237,0.5); }
+  .key-input::placeholder { color: #444; }
+
+  .btn { padding: 0.65rem 1.5rem; background: rgba(99,179,237,0.15); border: 1px solid rgba(99,179,237,0.3); border-radius: 8px; color: #63b3ed; font-size: 0.85rem; font-weight: 500; cursor: pointer; transition: all 0.2s; }
+  .btn:hover { background: rgba(99,179,237,0.25); }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-wide { width: 100%; padding: 0.75rem; }
+  .msg { font-size: 0.8rem; margin-top: 0.75rem; min-height: 1.2em; }
+  .msg-ok { color: #48bb78; }
+  .msg-err { color: #f56565; }
+
+  .mobile-header { display: none; position: fixed; top: 0; left: 0; right: 0; height: 56px; background: #0a0a0f; border-bottom: 1px solid rgba(255,255,255,0.06); z-index: 20; align-items: center; padding: 0 1rem; gap: 0.7rem; }
+  .mobile-header img { width: 28px; height: 28px; border-radius: 50%; }
+  .mobile-header span { font-weight: 600; color: #fff; font-size: 0.95rem; }
+  .hamburger { background: none; border: none; color: #888; font-size: 1.4rem; cursor: pointer; margin-left: auto; }
+  .sidebar-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 9; }
+  @media (max-width: 768px) {
+    .sidebar { transform: translateX(-100%); transition: transform 0.2s; }
+    .sidebar.open { transform: translateX(0); }
+    .sidebar-overlay.open { display: block; }
+    .mobile-header { display: flex; }
+    .main { margin-left: 0; padding: 72px 1rem 2rem; }
+  }
+  .steps { margin: 0 0 1.25rem 1.1rem; font-size: 0.85rem; line-height: 1.8; color: #aaa; }
+  .code { font: 600 2rem/1.2 monospace; letter-spacing: 0.12em; color: #fff; margin: 0.4rem 0; user-select: all; }
+  .server { font: 0.85rem monospace; color: #63b3ed; user-select: all; overflow-wrap: anywhere; }
+  .hint { font-size: 0.78rem; color: #888; margin-top: 0.5rem; }
+  .section-title { font-size: 1rem; font-weight: 600; color: #fff; margin: 2rem 0 0.75rem; }
+</style>
+</head>
+<body>
+<div class="mobile-header">
+  <img src="/static/clai-icon.png" alt="">
+  <span>{{BOT_NAME}}</span>
+  <button class="hamburger" onclick="toggleSidebar()">&#9776;</button>
+</div>
+<div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar()"></div>
+<nav class="sidebar" id="sidebar">
+  <div class="sidebar-brand"><img src="/static/clai-icon.png" alt="Clai"><span>{{BOT_NAME}}</span></div>
+  <div class="nav-items">
+    <a href="/dashboard" class="nav-item"><span class="icon">&#9632;</span> Dashboard</a>
+    <a href="/keys" class="nav-item"><span class="icon">&#9919;</span> API Keys</a>
+    <a href="/tools" class="nav-item"><span class="icon">&#9881;</span> Tools</a>
+    <a href="/claistore" class="nav-item"><span class="icon">&#11088;</span> ClaiStore</a>
+    <a href="/settings" class="nav-item"><span class="icon">&#9881;</span> Settings</a>
+    <a href="/projects" class="nav-item"><span class="icon">&#9830;</span> Projects</a>
+    <a href="/static/chat.html" class="nav-item"><span class="icon">&#9993;</span> Chat</a>
+    <a href="/activity" class="nav-item"><span class="icon">&#9673;</span> Activity</a>
+    <a href="/g2" class="nav-item active"><span class="icon">&#128083;</span> Even G2</a>
+  </div>
+  <div class="nav-bottom"><a href="#" class="nav-item" onclick="logout(); return false;"><span class="icon">&#10140;</span> Sign Out</a></div>
+</nav>
+
+<main class="main">
+  <h1 class="page-title">Even G2</h1>
+  <p class="page-sub">Pair the Clai app on your Even G2 glasses</p>
+  <ol class="steps">
+    <li>Open the Clai app in the Even app on your phone.</li>
+    <li>Get a pairing code here.</li>
+    <li>Enter the server address and the code in the app.</li>
+  </ol>
+  <div class="key-item" id="pairing" hidden>
+    <div class="key-label">Server address</div>
+    <div class="server" id="server"></div>
+    <div class="key-label" style="margin-top:0.9rem;">Pairing code</div>
+    <div class="code" id="code"></div>
+    <div class="hint">Works once, for the next 10 minutes.</div>
+    <div class="hint msg-err" id="http-warning" hidden>This page is open over plain HTTP. The installed app needs HTTPS, so open this page at your Tailscale address first.</div>
+  </div>
+  <button class="btn btn-wide" id="pair-btn" onclick="pair()" style="margin-top:0.75rem;">Get pairing code</button>
+  <div class="msg" id="msg" role="status"></div>
+  <h2 class="section-title">Paired devices</h2>
+  <div class="key-list" id="devices"></div>
+</main>
+
+<script>
+var csrf = document.querySelector('meta[name="csrf-token"]').getAttribute('content');
+var $ = function (id) { return document.getElementById(id); };
+
+async function call(url, body) {
+  var options = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ csrf_token: csrf }, body)) } : undefined;
+  var res = await fetch(url, options);
+  if (res.status === 401) { window.location.href = '/'; throw new Error('Signed out'); }
+  var data = await res.json();
+  if (!res.ok) throw new Error(res.status === 403 ? 'This page expired. Reload it and try again.' : data.error);
+  return data;
+}
+function fail(e) { $('msg').textContent = e.message; $('msg').className = 'msg msg-err'; }
+
+async function pair() {
+  try {
+    var data = await call('/api/g2/pair-code', {});
+    $('server').textContent = data.server;
+    $('code').textContent = data.code.slice(0, 4) + ' ' + data.code.slice(4);
+    $('http-warning').hidden = data.server.indexOf('https:') === 0;
+    $('pairing').hidden = false;
+    $('pair-btn').textContent = 'Get a new code';
+    $('msg').textContent = '';
+  } catch (e) { fail(e); }
+}
+async function loadDevices() {
+  try {
+    var data = await call('/api/g2/devices');
+    var list = $('devices');
+    list.textContent = data.devices.length ? '' : 'No devices paired yet.';
+    data.devices.forEach(function (d) {
+      var row = document.createElement('div');
+      row.className = 'key-item key-header';
+      var label = document.createElement('span');
+      label.className = 'key-label';
+      label.textContent = d.name + (d.last_used ? ', last used ' + new Date(d.last_used.replace(' ', 'T') + 'Z').toLocaleString() : ', not used yet');
+      var button = document.createElement('button');
+      button.className = 'btn';
+      button.textContent = 'Unpair';
+      button.onclick = function () { call('/api/g2/devices/revoke', { id: d.id }).then(loadDevices).catch(fail); };
+      row.append(label, button);
+      list.append(row);
+    });
+  } catch (e) { fail(e); }
+}
+function logout() { fetch('/logout', { method: 'POST' }).then(function () { window.location.href = '/'; }); }
+function toggleSidebar() { $('sidebar').classList.toggle('open'); $('sidebar-overlay').classList.toggle('open'); }
+loadDevices();
+setInterval(loadDevices, 10000);
+</script>
+</body>
+</html>

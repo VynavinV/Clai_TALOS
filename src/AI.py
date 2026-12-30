@@ -2825,7 +2825,7 @@ async def _execute_tool_call(
                 result = await panel_popups.hub.wait_for_answer(popup["id"], timeout_s + 5)
                 if result.get("status") == "answered":
                     answer = "yes" if result.get("answer") == "yes" else "no"
-                    via = "chat" if result.get("via") == "chat" else "the Panel"
+                    via = {"chat": "chat", "glasses": "their glasses"}.get(result.get("via"), "the Panel")
                     return json.dumps(
                         {
                             "status": "answered",

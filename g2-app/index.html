@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Clai</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <main>
+    <h1>Clai</h1>
+
+    <form id="pair" hidden>
+      <p>Open the Even G2 page on your TALOS dashboard and get a pairing code.</p>
+      <label for="server">Server address</label>
+      <input id="server" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://my-mac.tailnet.ts.net" required />
+      <label for="code">Pairing code</label>
+      <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="1234 5678" required />
+      <button id="pair-button" type="submit">Pair</button>
+    </form>
+
+    <section id="connected" hidden>
+      <div class="card">
+        <strong id="status" role="status">Connecting</strong>
+        <span id="server-name"></span>
+      </div>
+      <h2>On your glasses</h2>
+      <dl>
+        <dt>Tap</dt><dd>Talk to Clai. Tap again when you're done.</dd>
+        <dt>Swipe</dt><dd>Switch agent, turn pages, or pick an answer.</dd>
+        <dt>Double-tap</dt><dd>Go back, or close Clai from the main screen.</dd>
+        <dt>Tap, then hold</dt><dd>Open the menu: read full output, stop everything.</dd>
+      </dl>
+      <button id="unpair" class="quiet" type="button">Unpair</button>
+    </section>
+
+    <p id="error" role="alert"></p>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

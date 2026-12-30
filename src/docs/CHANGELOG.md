@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Even G2 glasses app (`g2-app/`): live agent feed, voice, yes/no questions, and stop, with its own API (`/api/g2`) and pairing page (`/g2`). Separate from the Meta glasses app. Setup is in `g2-app/README.md`.
 - Long-running task support: agents that use their whole round budget while still making progress now earn continuation budgets (`MAX_TASK_CONTINUATIONS`, default 6) instead of stopping at the cap.
 - Context hygiene for long runs: tool results are truncated into agent context (`MAX_TOOL_RESULT_CHARS`) and older tool results inside a run are compacted past `MAX_RUN_CONTEXT_CHARS`.
 - Background subagents: `spawn_subagent` accepts `background: true` for long-running detached helpers with per-subagent `timeout_s`; results are delivered back to the orchestrator between rounds, and the new `subagent_status` tool reports on them.
