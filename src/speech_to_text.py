@@ -9,6 +9,7 @@ runs in a worker thread, so the bot keeps answering while it works.
 import asyncio
 import logging
 import os
+import re
 import tempfile
 import threading
 import wave
@@ -74,14 +75,34 @@ SAMPLE_RATE = 16000
 BYTES_PER_S = SAMPLE_RATE * 2
 # Whisper hears at most 30 s at once. Past this much, the older part is settled.
 _WINDOW_S = 24
+_OPEN_WORDS = 2
 
 
-def _transcribe_window(pcm: bytes, language: str, beam_size: int, hint: str) -> str:
-    """Transcribe up to ~28 s of 16 kHz mono PCM.
+def _words(text: str) -> list[str]:
+    """Words for comparing: no case, no punctuation."""
+    return [re.sub(r"[^\w']", "", w).lower() for w in text.split()]
+
+
+def _loops(text: str) -> bool:
+    """Whether the model got stuck, as in "add an x add an x add an x"."""
+    words = _words(text)
+    for n in range(1, len(words) // 3 + 1):
+        times = 3 if n > 1 else 5  # "no no no" is something people say
+        run = 0
+        for i in range(n, len(words)):
+            run = run + 1 if words[i] == words[i - n] else 0
+            if run >= n * (times - 1):
+                return True
+    return False
+
+
+def _transcribe_window(pcm: bytes, language: str, hint: str, prefix: str = "", final: bool = False) -> str:
+    """Transcribe up to ~28 s of 16 kHz mono PCM, continuing from `prefix`.
 
     The normal call pads every clip to 30 s, so three words cost as much as a
-    paragraph. Encoding only the audio there is makes a short clip several
-    times faster, which is what lets words appear while someone is talking.
+    paragraph. While someone is talking, only the audio there is gets encoded,
+    which is several times faster. The model needs some room after the last
+    word though: with less than about 3 s it starts repeating itself.
     """
     import numpy as np
 
@@ -99,20 +120,21 @@ def _transcribe_window(pcm: bytes, language: str, beam_size: int, hint: str) -> 
         return ""
     audio = audio[speech[0]["start"]: speech[-1]["end"] + SAMPLE_RATE // 5]
     seconds = len(audio) / SAMPLE_RATE
-    frames = min(3000, int(seconds * 100) + 100) // 2 * 2
+    frames = 3000 if final else min(3000, max(800, int(seconds * 100) + 300)) // 2 * 2
     with _run_lock:
         features = model.feature_extractor(audio)[:, :frames]
         if features.shape[1] < frames:
             features = np.pad(features, ((0, 0), (0, frames - features.shape[1])))
         tokenizer = Tokenizer(model.hf_tokenizer, model.model.is_multilingual, task="transcribe", language=language)
-        prompt = model.get_prompt(tokenizer, tokenizer.encode(f" {hint}") if hint else [], without_timestamps=True)
+        prompt = model.get_prompt(tokenizer, tokenizer.encode(f" {hint}") if hint else [], without_timestamps=True, prefix=prefix or None)
         result = model.model.generate(
-            model.encode(features), [prompt], beam_size=beam_size,
+            model.encode(features), [prompt], beam_size=5 if final else 1,
             # Room for fast speech, but not for a runaway loop. The limit counts the prompt.
             max_length=min(448, len(prompt) + 24 + int(seconds * 9)),
         )[0]
     text = tokenizer.decode([t for t in result.sequences_ids[0] if t < tokenizer.eot])
     # A trailing dash is a word that was cut off mid-way.
+    # (The result starts with `prefix`.)
     return text.strip().rstrip("-–—").rstrip()
 
 
@@ -143,27 +165,55 @@ def _quietest_cut(pcm: bytes) -> int:
 
 
 class Dictation:
-    """Growing audio in, best text so far out."""
+    """Growing audio in, best text so far out.
+
+    Words the model has heard the same way twice are kept, and it carries on
+    from them, so only the last few words change while someone is talking.
+    `text(final=True)` listens to everything again, more carefully.
+    """
 
     def __init__(self, language: str = "en", hint: str = ""):
         self.pcm = bytearray()
         self._language = language
         self._hint = hint
-        self._settled = ""
+        self._settled = ""  # text of the audio before _offset
         self._offset = 0
+        self._kept = ""
+        self._last = ""
 
     def text(self, final: bool = False) -> str:
-        """Blocking. Quick guess while talking, more careful once `final`."""
+        """Blocking."""
         window = _WINDOW_S * BYTES_PER_S
         while len(self.pcm) - self._offset > window:
             chunk = bytes(self.pcm[self._offset: self._offset + window])
             cut = _quietest_cut(chunk)
-            self._settled = f"{self._settled} {self._transcribe(chunk[:cut], 5)}".strip()
+            self._settled = f"{self._settled} {self._transcribe(chunk[:cut], final=True)}".strip()
             self._offset += cut
-        tail = self._transcribe(bytes(self.pcm[self._offset:]), 5 if final else 1)
-        return f"{self._settled} {tail}".strip()
+            self._kept = self._last = ""
+        tail = bytes(self.pcm[self._offset:])
+        if final:
+            return f"{self._settled} {self._transcribe(tail, final=True) or self._last}".strip()
+        heard = self._transcribe(tail, prefix=self._kept)
+        if heard:
+            self._keep(heard)
+            self._last = heard
+        return f"{self._settled} {self._last}".strip()
 
-    def _transcribe(self, pcm: bytes, beam_size: int) -> str:
+    def _keep(self, heard: str) -> None:
+        before, now = _words(self._last), _words(heard)
+        same = 0
+        while same < min(len(before), len(now)) and before[same] == now[same]:
+            same += 1
+        # The newest words may still be cut short, so they stay open.
+        same = min(same, len(now) - _OPEN_WORDS)
+        if same > len(_words(self._kept)):
+            self._kept = " ".join(heard.split()[:same]).rstrip(".,;:!?…")
+
+    def _transcribe(self, pcm: bytes, prefix: str = "", final: bool = False) -> str:
+        """Empty when there is nothing to hear, or nothing sensible."""
         if len(pcm) < BYTES_PER_S * 3 // 10:
             return ""
-        return _transcribe_window(pcm, self._language, beam_size, self._hint)
+        text = _transcribe_window(pcm, self._language, self._hint, prefix, final)
+        if _loops(text) and final:
+            text = _transcribe_window(pcm, self._language, "", "", final)
+        return "" if _loops(text) else text

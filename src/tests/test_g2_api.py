@@ -223,7 +223,7 @@ def test_steps_read_like_words():
 def test_live_dictation_grows_and_survives_retries(app, monkeypatch):
     calls = []
     monkeypatch.setattr(g2_api.speech_to_text, "_transcribe_window",
-                        lambda pcm, language, beam, hint: calls.append((len(pcm), beam)) or f"{len(pcm)} bytes")
+                        lambda pcm, language, hint, prefix="", final=False: calls.append((len(pcm), final)) or f"{len(pcm)} bytes")
 
     async def scenario(client):
         auth = await paired(client)
@@ -238,7 +238,7 @@ def test_live_dictation_grows_and_survives_retries(app, monkeypatch):
         assert await send(1000, 31000) == (200, "32000 bytes")  # the phone retried
         assert (await send(99000, 1000))[0] == 409  # a gap: audio went missing
         assert await send(32000, 0, final=1) == (200, "32000 bytes")
-        assert [beam for _, beam in calls] == [1, 1, 5]
+        assert [final for _, final in calls] == [False, False, True]
         assert (await send(32000, 1000))[0] == 409  # finished, so it is gone
         assert (await send(0, 1000, id="../x"))[0] == 400
         res = await client.post("/api/g2/transcribe", data=b"\0\1" * 16000, headers=auth)
@@ -262,6 +262,46 @@ def test_long_dictation_settles_older_audio_at_a_pause(monkeypatch):
     assert 20 <= seen[0] <= 20.5 and seen[0] + seen[1] == 40
     live.text()
     assert len(seen) == 3  # the settled part isn't transcribed again
+
+
+def hearing(monkeypatch, *results):
+    """A dictation whose model "hears" these in turn. Also returns the prefix
+    and final flag of each call."""
+    results, calls = list(results), []
+
+    def fake(pcm, language, hint, prefix="", final=False):
+        calls.append((prefix, final))
+        return results.pop(0)
+
+    monkeypatch.setattr(g2_api.speech_to_text, "_transcribe_window", fake)
+    live = g2_api.speech_to_text.Dictation(hint="Clai")
+    live.pcm.extend(bytes(g2_api.speech_to_text.BYTES_PER_S))
+    return live, calls
+
+
+def test_words_heard_twice_are_kept_while_talking(monkeypatch):
+    live, calls = hearing(monkeypatch, "Add an X.", "Add an x and a", "Add an x and a Y and", "Add an X and a Y, and a Z.")
+    for _ in range(3):
+        live.text()
+    assert live.text(final=True) == "Add an X and a Y, and a Z."
+    # The newest two words stay open; the final pass starts from nothing.
+    assert calls == [("", False), ("", False), ("Add an x", False), ("", True)]
+
+
+def test_a_stuck_model_never_reaches_the_screen_or_the_bot(monkeypatch):
+    stuck = "add an x " * 8
+    live, _ = hearing(monkeypatch, "Add an x", stuck, "Add an x and", stuck, stuck)
+    assert [live.text(), live.text(), live.text()] == ["Add an x", "Add an x", "Add an x and"]
+    assert live.text(final=True) == "Add an x and"
+
+
+def test_loops_are_told_apart_from_lists():
+    loops = g2_api.speech_to_text._loops
+    assert loops("Add an X, add an x. Add an x")
+    assert loops("ok " * 6)
+    assert not loops("add an x and a y and a z")
+    assert not loops("a task for the design and a task for the tests and a task for the docs")
+    assert not loops("no no no, not that one")
 
 
 def test_dashboard_pages_require_a_login():
