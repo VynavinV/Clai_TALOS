@@ -5,6 +5,7 @@ import {
 } from '@evenrealities/even_hub_sdk'
 import { MENU, type App, type Mic } from './app'
 import { LOGO, structure, type Layout } from './layout'
+import type { Store } from './pairing'
 import logo from './logo.png?inline'
 
 const LOGO_BOX = { containerID: 20, containerName: 'logo', width: LOGO, height: LOGO }
@@ -112,9 +113,15 @@ export class Glasses {
     stop: async () => { await this.serial(() => limit(this.bridge.audioControl(false), false)) },
   }
 
+  /** Shares the queue: storage and drawing use the same connection. */
+  readonly storage: Store = {
+    read: () => this.serial(() => limit(this.bridge.getLocalStorage('connection'), '')),
+    write: (value) => this.serial(() => limit(this.bridge.setLocalStorage('connection', value), false)),
+  }
+
   exit = (): void => { void this.serial(() => limit(this.bridge.shutDownPageContainer(1), false)) }
 
-  listen(app: App, onClosed: () => void): void {
+  listen(app: App, onOpened: () => void, onClosed: () => void): void {
     this.bridge.onEvenHubEvent((event) => {
       if (event.menuItemClickEvent) return void app.menu(event.menuItemClickEvent.itemID ?? 0)
       if (event.audioEvent) return app.audioChunk(event.audioEvent.audioPcm)
@@ -126,7 +133,7 @@ export class Glasses {
         case OsEventTypeList.DOUBLE_CLICK_EVENT: return void app.gesture('double')
         case OsEventTypeList.SCROLL_TOP_EVENT: return void app.gesture('up')
         case OsEventTypeList.SCROLL_BOTTOM_EVENT: return void app.gesture('down')
-        case OsEventTypeList.FOREGROUND_ENTER_EVENT: return this.redraw()
+        case OsEventTypeList.FOREGROUND_ENTER_EVENT: this.redraw(); return onOpened()
         case OsEventTypeList.FOREGROUND_EXIT_EVENT: return void app.background()
         case OsEventTypeList.ABNORMAL_EXIT_EVENT:
         case OsEventTypeList.SYSTEM_EXIT_EVENT: void app.background(); return onClosed()

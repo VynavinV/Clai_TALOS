@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 - Answering a pending yes/no question through the mobile API answers it instead of stopping the run that asked.
 - Telegram and the mobile API share one lock per user, so a message from one replaces the other's run instead of running alongside it.
 - Voice transcription uses `faster-whisper`, the package `requirements.txt` installs. The code imported `whisper`, which a normal install never had.
+- The G2 app no longer asks to pair again when the phone is slow to hand over the saved pairing, and keeps a second copy of it.
 - Live dictation on the G2 no longer repeats or scrambles phrases: the speech model gets the room it needs, words lock in as you talk, and the text that is sent comes from a separate full pass.
 
 ### Added
