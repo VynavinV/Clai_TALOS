@@ -102,6 +102,14 @@
   <div class="msg" id="msg" role="status"></div>
   <h2 class="section-title">Paired devices</h2>
   <div class="key-list" id="devices"></div>
+  <h2 class="section-title">Widget and alerts</h2>
+  <div class="key-item">
+    <div class="hint" style="margin-top:0;">The widget on the glasses dashboard and its alerts are fetched by the Even app without signing in. They need this key in the packed app. Whoever has the key can read Clai's status and alerts, but can't send anything.</div>
+    <div class="server" id="pack" style="margin-top:0.75rem;" hidden></div>
+    <div class="msg" id="key-msg" role="status"></div>
+    <button class="btn" id="show-key" onclick="showKey(false)">Show pack command</button>
+    <button class="btn" id="new-key" onclick="showKey(true)" hidden>Replace key</button>
+  </div>
 </main>
 
 <script>
@@ -148,6 +156,17 @@ async function loadDevices() {
       list.append(row);
     });
   } catch (e) { fail(e); }
+}
+async function showKey(replace) {
+  if (replace && !confirm('The widget and alerts stop working until you pack and install the app again. Replace the key?')) return;
+  try {
+    var data = await call('/api/g2/ext-key', replace ? {} : undefined);
+    $('pack').textContent = 'TALOS_URL=' + data.server + ' TALOS_KEY=' + data.key + ' npm run pack';
+    $('pack').hidden = false;
+    $('new-key').hidden = false;
+    $('show-key').hidden = true;
+    $('key-msg').textContent = replace ? 'New key made. Pack and install the app again.' : '';
+  } catch (e) { $('key-msg').textContent = e.message; $('key-msg').className = 'msg msg-err'; }
 }
 function logout() { fetch('/logout', { method: 'POST' }).then(function () { window.location.href = '/'; }); }
 function toggleSidebar() { $('sidebar').classList.toggle('open'); $('sidebar-overlay').classList.toggle('open'); }

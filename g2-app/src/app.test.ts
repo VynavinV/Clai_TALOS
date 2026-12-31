@@ -1,6 +1,6 @@
 import { getTextWidth } from '@evenrealities/pretext'
 import { beforeEach, expect, test, vi } from 'vitest'
-import { ApiError, type Agent, type Api, type FeedState, type Item, type Prompt } from './api'
+import { ApiError, type Agent, type Api, type Card, type Device, type FeedState, type Item, type Prompt } from './api'
 import { App, MENU } from './app'
 import { heightFor, innerWidth, structure, type Layout } from './layout'
 import { wrap } from './text'
@@ -8,7 +8,10 @@ import { wrap } from './text'
 let app: App, api: Record<keyof Api, any>, mic: { start: any; stop: any }, exit: any, clock: number, shown: Layout, seq: number
 
 /** Every screen any test draws has to be one the glasses can show. */
-function check({ areas }: Layout) {
+function check({ areas, pictures = [] }: Layout) {
+  expect(pictures.length).toBeLessThanOrEqual(4)
+  for (const p of pictures) expect(p.w <= 288 && p.h <= 144 && p.x + p.w <= 576 && p.y + p.h <= 288).toBe(true)
+  for (const { id } of areas) expect(id.length).toBeLessThanOrEqual(16)
   expect(areas.length).toBeLessThanOrEqual(8)
   expect(areas.filter((a) => a.capture).length).toBe(1)
   expect(new Set(areas.map((a) => a.id)).size).toBe(areas.length)
@@ -34,6 +37,12 @@ const step = (id: number, label: string, detail: string, state: Item['state'], o
   ({ ...item(id, 'tool', `${label} ${detail}`, who), label, detail, state, out })
 const prompt = (over: Partial<Prompt> = {}): Prompt =>
   ({ id: 'p1', title: 'Decision needed', text: 'Ship it?', yes_label: 'Ship', no_label: 'Wait', expires_ts: clock / 1000 + 60, ...over })
+const show = (n: number, over: Partial<Card> = {}): Card =>
+  ({ id: `c${n}`, n, ts: clock / 1000, title: `Card ${n}`, text: 'hello', alert: false, pages: 0, kind: 'text', ...over })
+const HOME: Device[] = [
+  { id: 'light.desk', name: 'Desk lamp', state: 'On', action: 'toggle' }, { id: 'scene.film', name: 'Film', state: '', action: 'run' },
+  { id: 'switch.fan', name: 'Fan', state: 'Off', action: 'toggle' },
+]
 const feed = (over: Partial<FeedState> = {}) =>
   app.update({ boot: 'b', seq: ++seq, sig: '', now: clock / 1000, busy: false, items: [], agents: [], prompts: [], ...over })
 
@@ -41,6 +50,7 @@ beforeEach(() => {
   clock = 1_000_000_000; seq = 0
   api = {
     feed: vi.fn(), message: vi.fn(async () => ({ result: 'started' })), dictate: vi.fn(async () => 'check my mail'),
+    cardTiles: vi.fn(async () => ['a', null, null, 'd']), devices: vi.fn(async () => HOME), switchDevice: vi.fn(async () => HOME),
     answer: vi.fn(async () => {}), stop: vi.fn(async () => ({ run_stopped: true, agents_stopped: 2 })),
   }
   mic = { start: vi.fn(async () => true), stop: vi.fn(async () => {}) }
@@ -55,14 +65,123 @@ test('wrapped lines always fit, even unbroken paths', () => {
   for (const line of lines) expect(getTextWidth(line)).toBeLessThanOrEqual(560)
 })
 
-test('home shows the logo and the last exchange, and a swipe opens that answer', async () => {
-  expect(shown.logo).toBeDefined()
-  expect(text('title')).toBe('Ready')
+test('home: one tap talks, swiping reaches the last answer', async () => {
+  expect(shown.pictures?.[0].src).toBe('logo')
+  expect([text('title'), text('menu')]).toEqual(['Ready', '▶ Talk'])
+  await app.gesture('tap')
+  expect(text('title')).toBe('● Listening')
+  await app.gesture('double')
   feed({ boot: 'new', items: [item(1, 'you', 'what is new'), item(2, 'answer', 'Two emails.')] })
   expect(text('last')).toBe('You: what is new\nTwo emails.')
   await app.gesture('down')
+  expect(text('menu')).toMatch(/▶ Last answer/)
+  await app.gesture('tap')
   expect(text('title')).toBe('what is new')
   expect(text('body')).toBe('Two emails.')
+  await app.gesture('double')
+  expect(text('menu')).toMatch(/^▶ Talk/) // back to where one tap talks
+})
+
+test('a card opens by itself, with the short reply under it', async () => {
+  feed({ busy: true, agents: [agent('orchestrator')], items: [item(1, 'you', 'show my list')], cards: [show(5, { kind: 'list', title: 'Shopping', items: [{ text: 'Milk', done: true }, { text: 'Eggs', done: false }, { text: 'Tea' }] })], card_ids: ['c5'] })
+  expect(text('title')).toBe('Shopping')
+  expect(text('body').split('\n').map((l) => l.replace(/ +/g, ' '))).toEqual(['● Milk', '○ Eggs', '• Tea'])
+  feed({ items: [item(6, 'answer', "Here's your list.")], card_ids: ['c5'] })
+  expect(text('hint')).toBe("Here's your list.")
+  await app.gesture('double')
+  expect(text('title')).toBe('Ready') // the reply was read already
+  expect(text('menu')).toContain('Cards')
+})
+
+test('a long reply still opens once its card is closed', async () => {
+  feed({ items: [item(6, 'answer', 'long words '.repeat(30))], cards: [show(5)], card_ids: ['c5'] })
+  expect(text('title')).toBe('Card 5')
+  await app.gesture('double')
+  expect(text('body')).toContain('long words')
+})
+
+test('updating a card changes it in place, and never reopens a closed one', async () => {
+  const bars = (value: number, n: number) => show(n, { id: 'build', kind: 'bars', max: 100, items: [{ label: 'Build', value, display: `${value}%` }] })
+  feed({ cards: [bars(10, 5)], card_ids: ['build'] })
+  const [before, length] = [structure(shown), area('bars')!.text.length]
+  feed({ cards: [bars(90, 6)], card_ids: ['build'] })
+  expect(text('values')).toBe('90%')
+  expect(area('bars')!.text.length).toBeGreaterThan(length)
+  expect(structure(shown)).not.toBe('') // still a valid screen
+  expect(before).toContain('labels')
+  await app.gesture('double')
+  feed({ cards: [bars(95, 7)], card_ids: ['build'] })
+  expect(text('title')).toBe('Ready')
+  feed({ card_ids: [] })
+  expect(text('menu')).not.toContain('Cards')
+})
+
+test('cards: old ones stay closed on launch, except the one an alert was about', () => {
+  feed({ boot: 'x', cards: [show(5)], card_ids: ['c5'] })
+  expect(text('title')).toBe('Ready')
+  feed({ boot: 'y', cards: [show(5, { alert: true })], card_ids: ['c5'] })
+  expect(text('title')).toBe('Card 5')
+})
+
+test('swiping goes through the pages of a card and on to older cards', async () => {
+  const rows = Array.from({ length: 8 }, (_, i) => [`Row ${i}`, 'x '.repeat(60), `${i}`])
+  feed({ cards: [show(5), show(6, { kind: 'table', columns: ['Name', 'Note', 'N'], rows })], card_ids: ['c5', 'c6'] })
+  expect(text('aside')).toBe('● ○')
+  expect(text('column0')).toMatch(/^Name\n─+\nRow 0/)
+  await app.gesture('down')
+  expect(text('column0')).toContain('Row 7')
+  await app.gesture('down')
+  expect(text('title')).toBe('Card 5')
+  await app.gesture('down')
+  expect(text('title')).toBe('Card 5')
+  await app.gesture('up')
+  expect(text('column0')).toContain('Row 7')
+})
+
+test('a picture card shows its words until the picture arrives', async () => {
+  feed({ cards: [show(5, { kind: 'number', text: '72° Living room' })], card_ids: ['c5'] })
+  expect(text('body')).toBe('72° Living room')
+  feed({ cards: [show(6, { id: 'c5', kind: 'number', text: '72° Living room', pages: 1 })], card_ids: ['c5'] })
+  expect(text('body')).toBe('72° Living room')
+  await settled()
+  expect(shown.pictures?.map((p) => p.src)).toEqual(['a', '', '', 'd'])
+  api.cardTiles.mockResolvedValueOnce(['new', null, null, null])
+  feed({ cards: [show(7, { id: 'c5', kind: 'number', pages: 1 })], card_ids: ['c5'] })
+  expect(shown.pictures?.[0].src).toBe('a') // no flash of words between updates
+  await settled()
+  expect(shown.pictures?.[0].src).toBe('new')
+  expect(api.cardTiles).toHaveBeenCalledTimes(2)
+})
+
+test('a question comes up over a card', () => {
+  feed({ cards: [show(5)], card_ids: ['c5'], prompts: [prompt()] })
+  expect(chosen()).toEqual(['Wait'])
+})
+
+test('smart home: switch what is marked, one at a time', async () => {
+  feed({ home: true })
+  await app.gesture('down')
+  expect(text('menu')).toContain('▶ Smart home')
+  await app.gesture('tap')
+  expect(text('aside')).toBe('1 on')
+  expect(text('states').split('\n')).toEqual(['● On', 'Run', '○ Off'])
+  await app.gesture('down'); await app.gesture('down')
+  let finish = (_: Device[]) => {}
+  api.switchDevice.mockReturnValueOnce(new Promise((done) => { finish = done }))
+  const switching = app.gesture('tap')
+  expect(text('states')).toMatch(/…$/)
+  await app.gesture('tap'); await app.gesture('up') // ignored meanwhile
+  finish(HOME.map((d) => (d.id === 'switch.fan' ? { ...d, state: 'On' } : d))); await switching
+  expect(api.switchDevice.mock.calls).toEqual([['switch.fan']])
+  expect(text('states')).toMatch(/● On$/)
+  api.switchDevice.mockRejectedValueOnce(new ApiError("Can't reach Home Assistant", 502))
+  await app.gesture('tap')
+  expect(text('message')).toBe("Can't reach Home Assistant")
+})
+
+test('works with a TALOS that has no cards or smart home', () => {
+  feed({ items: [item(1, 'answer', 'hi')] })
+  expect(text('body')).toBe('hi')
 })
 
 test('live: the running step in the card, earlier ones below with only useful results', () => {

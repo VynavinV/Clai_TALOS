@@ -1,5 +1,5 @@
 /** Screens and gestures. Knows nothing about the SDK, so it runs in tests. */
-import { ApiError, type Agent, type Api, type FeedState, type Item, type Prompt } from './api'
+import { ApiError, type Agent, type Api, type Card, type Device, type FeedState, type Item, type Prompt, type Tiles } from './api'
 import type { Layout } from './layout'
 import { duration, pages } from './text'
 import * as views from './views'
@@ -30,6 +30,8 @@ interface Recording {
 type Screen =
   | { name: 'live' }
   | { name: 'read'; title: string; pages: string[]; page: number }
+  | { name: 'card'; id: string; page: number; since: number }
+  | { name: 'devices'; list: Device[]; pos: number; switching: boolean }
   | Recording
   | { name: 'working'; label: string }
   | { name: 'choose'; title: string; pages: string[]; options: string[]; pos: number; shown: number; text: string; prompt?: Prompt; recording?: Recording }
@@ -42,6 +44,10 @@ const LIVE_BYTES = 9600
 const METER_MS = 250
 /** A question can appear just as you tap for something else. */
 const PROMPT_GUARD_MS = 1000
+/** Opening the app this soon after an alert is about that alert. */
+const ALERT_FRESH_S = 900
+
+type HomeOption = 'Talk' | 'Last answer' | 'Cards' | 'Smart home'
 
 export class App {
   private screen: Screen = { name: 'live' }
@@ -50,8 +56,14 @@ export class App {
   private feed: FeedState | null = null
   private items = new Map<number, Item>()
   private seenAnswer = 0
+  private cards = new Map<string, Card>()
+  private seenCard = 0
+  /** Pictures by card version and page, newest last. */
+  private tiles = new Map<string, Tiles | 'loading'>()
+  private homePos = 0
   private clockOffset = 0
   private answered = new Set<string>()
+  private closed = new Set<string>()
   /** A message was just sent; its run shows up in the feed a moment later. */
   private startingUntil = 0
   offline = ''
@@ -68,9 +80,11 @@ export class App {
 
   update(state: FeedState): void {
     const fresh = this.feed?.boot !== state.boot
-    if (fresh) { this.items.clear(); this.seenAnswer = 0 }
+    if (fresh) { this.items.clear(); this.cards.clear(); this.seenAnswer = 0 }
     for (const item of state.items) this.items.set(item.id, item)
     for (const id of [...this.items.keys()].slice(0, -MAX_ITEMS)) this.items.delete(id)
+    for (const card of state.cards ?? []) { this.cards.delete(card.id); this.cards.set(card.id, card) }
+    for (const id of this.cards.keys()) if (!state.card_ids?.includes(id)) this.cards.delete(id)
     this.feed = state
     this.offline = ''
     if (state.busy) this.startingUntil = 0
@@ -85,6 +99,11 @@ export class App {
 
     const answer = this.lastAnswer()
     if (fresh) this.seenAnswer = answer?.id ?? 0 // don't replay history on launch
+    if (fresh) {
+      const alert = this.newestCard((c) => c.alert && state.now - c.ts < ALERT_FRESH_S)
+      this.seenCard = alert ? alert.n - 1 : this.newestCard()?.n ?? 0
+    }
+    if (this.screen.name === 'card' && !this.cards.has(this.screen.id)) this.screen = { name: 'live' }
     if (this.screen.name === 'choose' && this.screen.prompt && !state.prompts.some((p) => p.id === (this.screen as any).prompt.id)) {
       this.notice('Answered elsewhere, or timed out')
     }
@@ -96,13 +115,74 @@ export class App {
   private settle(): void {
     const { name } = this.screen
     const prompt = this.feed?.prompts.find((p) => !this.answered.has(p.id))
-    if (prompt && (name === 'live' || name === 'read' || name === 'notice')) return this.ask(prompt)
+    if (prompt && ['live', 'read', 'notice', 'card', 'devices'].includes(name)) return this.ask(prompt)
+    const card = this.newestCard((c) => c.n > this.seenCard)
+    if (card && ['live', 'read', 'notice', 'card'].includes(name)) {
+      this.seenCard = card.n
+      // An update to a card you have closed, or aren't looking at, stays put.
+      if (this.screen.name === 'card' ? this.screen.id !== card.id : !this.closed.has(card.id)) return this.openCard(card)
+    }
     const answer = this.lastAnswer()
     if (answer && answer.id > this.seenAnswer && !this.feed?.busy && name === 'live') {
       this.seenAnswer = answer.id
       this.startingUntil = 0
       this.readAnswer(answer)
     }
+  }
+
+  private newestCard(test: (c: Card) => boolean = () => true): Card | undefined {
+    return [...this.cards.values()].reverse().find(test)
+  }
+
+  private openCard(card: Card): void {
+    this.closed.delete(card.id)
+    this.seenCard = Math.max(this.seenCard, card.n)
+    this.screen = { name: 'card', id: card.id, page: 0, since: this.lastAnswer()?.id ?? 0 }
+  }
+
+  /** The reply that came with the card on screen. */
+  private cardReply(since: number): Item | undefined {
+    const answer = this.lastAnswer()
+    return answer && answer.id > since && !this.feed?.busy ? answer : undefined
+  }
+
+  private leaveCard(s: Extract<Screen, { name: 'card' }>): void {
+    this.closed.add(s.id)
+    // A short reply was already readable under the card.
+    const reply = this.cardReply(s.since)
+    if (reply && views.fitsHint(reply.text)) this.seenAnswer = reply.id
+    this.screen = { name: 'live' }
+  }
+
+  /** Swipe through the pages of a card, then on to the older and newer ones. */
+  private turnCard(s: Extract<Screen, { name: 'card' }>, step: number): void {
+    const page = s.page + step
+    if (page >= 0 && page < views.cardPages(this.cards.get(s.id)!)) { s.page = page; return }
+    const order = [...this.cards.keys()].reverse()
+    const next = this.cards.get(order[order.indexOf(s.id) + step])
+    if (!next) return
+    s.id = next.id
+    s.page = step > 0 ? 0 : views.cardPages(next) - 1
+  }
+
+  /** The pictures for a card page, fetched the first time they are needed. */
+  private tilesFor(card: Card, page: number): Tiles | undefined {
+    if (!views.isPicture(card)) return undefined
+    const key = `${card.id}:${card.n}:${page}`
+    const known = this.tiles.get(key)
+    if (known && known !== 'loading') return known
+    // Until an updated picture arrives, the one before it is still good.
+    const before = [...this.tiles].reverse().find(([k, v]) => v !== 'loading' && k.startsWith(`${card.id}:`) && k.endsWith(`:${page}`))
+    const meanwhile = before?.[1] as Tiles | undefined
+    if (known) return meanwhile
+    this.tiles.set(key, 'loading')
+    for (const old of [...this.tiles.keys()].slice(0, -12)) this.tiles.delete(old)
+    this.api.cardTiles(card.id, page).then(
+      (tiles) => { this.tiles.set(key, tiles); this.render() },
+      // Its words stay up; ask again in a while.
+      () => { setTimeout(() => this.tiles.delete(key), 3000) },
+    )
+    return meanwhile
   }
 
   setOffline(message: string): void { this.offline = message; this.render() }
@@ -129,12 +209,26 @@ export class App {
     const s = this.screen
     switch (s.name) {
       case 'live':
-        if (g === 'tap') return this.listen()
         if (g === 'double') return this.exit()
         if (this.resting) {
-          const answer = this.lastAnswer()
-          if (answer) this.readAnswer(answer)
-        } else this.switchView(g === 'down' ? 1 : -1)
+          const options = this.homeOptions()
+          const chosen = options[Math.min(this.homePos, options.length - 1)]
+          if (g !== 'tap') this.homePos = clamp(this.homePos + (g === 'down' ? 1 : -1), 0, options.length - 1)
+          else if (chosen === 'Last answer') this.readAnswer(this.lastAnswer()!)
+          else if (chosen === 'Cards') this.openCard(this.newestCard()!)
+          else if (chosen === 'Smart home') return this.openDevices()
+          else return this.listen()
+        } else if (g === 'tap') return this.listen()
+        else this.switchView(g === 'down' ? 1 : -1)
+        break
+      case 'card':
+        if (g === 'tap') return this.listen()
+        if (g === 'double') { this.leaveCard(s); this.settle() } else this.turnCard(s, g === 'down' ? 1 : -1)
+        break
+      case 'devices':
+        if (g === 'double') this.screen = { name: 'live' }
+        else if (g === 'tap') return this.switchDevice(s)
+        else if (!s.switching) s.pos = clamp(s.pos + (g === 'down' ? 1 : -1), 0, s.list.length - 1)
         break
       case 'read':
         if (g === 'tap') return this.listen()
@@ -207,6 +301,38 @@ export class App {
   }
 
   // -- actions -------------------------------------------------------------
+
+  private homeOptions(): HomeOption[] {
+    const options: HomeOption[] = ['Talk']
+    if (this.lastAnswer()) options.push('Last answer')
+    if (this.cards.size) options.push('Cards')
+    if (this.feed?.home) options.push('Smart home')
+    return options
+  }
+
+  private async openDevices(): Promise<void> {
+    await this.busy('Loading your home', async () => {
+      const list = await this.api.devices()
+      if (list.length) this.screen = { name: 'devices', list, pos: 0, switching: false }
+      else this.notice('Home Assistant has no lights, switches or scenes to show')
+    })
+  }
+
+  private async switchDevice(s: Extract<Screen, { name: 'devices' }>): Promise<void> {
+    if (s.switching) return
+    s.switching = true
+    this.render()
+    const id = s.list[s.pos].id
+    try {
+      s.list = await this.api.switchDevice(id)
+      s.pos = Math.max(0, s.list.findIndex((d) => d.id === id))
+      if (!s.list.length && this.screen === s) this.screen = { name: 'live' }
+    } catch (error) {
+      if (this.screen === s) this.notice(error instanceof ApiError ? error.message : 'Something went wrong')
+    }
+    s.switching = false
+    this.render()
+  }
 
   private switchView(step: number): void {
     this.view = (this.view + step + this.agents.length + 1) % (this.agents.length + 1)
@@ -332,6 +458,7 @@ export class App {
       this.viewId = ''
       if (r.result === 'started') {
         this.startingUntil = this.now() + 5000
+        this.closed.clear() // a card shown for this request may be one closed earlier
         this.screen = { name: 'live' }
       }
       else this.notice(r.result === 'added' ? 'Added to the task' : 'Answered')
@@ -358,13 +485,27 @@ export class App {
     return [...this.items.values()].filter((i) => !id || i.agent === id).sort((a, b) => a.id - b.id)
   }
 
-  render(): void { this.draw(this.layout()) }
+  render(): void {
+    // Home always starts on Talk, so one tap from anywhere quiet is enough.
+    if (this.screen.name !== 'live' || !this.resting) this.homePos = 0
+    this.draw(this.layout())
+  }
 
   layout(): Layout {
     const s = this.screen
     switch (s.name) {
       case 'live': return this.resting ? this.home() : this.live()
       case 'read': return views.reader(s)
+      case 'devices': return views.devices({ list: s.list, selected: s.pos, switching: s.switching })
+      case 'card': {
+        const card = this.cards.get(s.id)!
+        s.page = Math.min(s.page, views.cardPages(card) - 1) // an update can be shorter
+        const reply = this.cardReply(s.since)
+        return views.shownCard({
+          card, page: s.page, tiles: this.tilesFor(card, s.page),
+          hint: reply ? reply.text : `Tap to talk     ${this.cards.size > 1 ? 'Swipe for more' : 'Double-tap to go back'}`,
+        })
+      }
       case 'working': return views.message(`${s.label}…`)
       case 'notice': return views.message(s.text)
       case 'listening': {
@@ -390,7 +531,11 @@ export class App {
   private home(): Layout {
     const status = this.offline || (this.feed ? 'Ready' : 'Connecting…')
     const answer = this.lastAnswer()
-    return views.home(status, this.lastRequest(answer?.id)?.text ?? '', answer?.text ?? '')
+    const options = this.homeOptions()
+    return views.home({
+      status, request: this.lastRequest(answer?.id)?.text ?? '', answer: answer?.text ?? '',
+      options, selected: Math.min(this.homePos, options.length - 1),
+    })
   }
 
   private live(): Layout {

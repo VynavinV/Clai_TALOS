@@ -197,7 +197,7 @@ def test_message_starts_adds_or_answers(app, monkeypatch):
 
         panel_popups.hub.create_confirm("Deploy?", "Ship it?", 60)
         assert await send("Yes.") == "answered"
-        assert ran == ["check mail"]
+        assert ran == [g2_api.FROM_GLASSES + "check mail"]
 
     drive(app, scenario)
 
@@ -302,6 +302,182 @@ def test_loops_are_told_apart_from_lists():
     assert not loops("add an x and a y and a z")
     assert not loops("a task for the design and a task for the tests and a task for the docs")
     assert not loops("no no no, not that one")
+
+
+# -- cards ----------------------------------------------------------------------
+
+def test_bad_cards_say_what_is_wrong():
+    make = g2_api.g2_cards.make_card
+    for args, hint in (
+        ({"kind": "hologram"}, "kind must be"), ({"kind": "text"}, "text is required"), ({"kind": "list", "items": []}, "items"),
+        ({"kind": "list", "items": [{}]}, "items need text"), ({"kind": "bars", "items": [{"label": "a", "value": "lots"}]}, "number"),
+        ({"kind": "bars", "items": [3]}, "number"), ({"kind": "line", "points": [1]}, "at least two"),
+        ({"kind": "line", "points": [1, "nan"]}, "at least two"), ({"kind": "table", "rows": ["x"]}, "rows"), ({"kind": "html"}, "html"),
+    ):
+        with pytest.raises(ValueError, match=hint):
+            make(args)
+
+
+def test_cards_are_tidied_up():
+    make = g2_api.g2_cards.make_card
+    table = make({"kind": "table", "columns": ["Day"], "rows": [["Mon", 12, "sun", "x", "dropped"], ["Tue"]]})
+    assert table["columns"] == ["Day", "", "", ""] and table["rows"] == [["Mon", "12", "sun", "x"], ["Tue", "", "", ""]]
+    bars = make({"kind": "bars", "items": [{"label": "Disk", "value": "87%"}, {"label": "RAM", "value": 9, "display": "9 GB"}]})
+    assert [(i["value"], i["display"]) for i in bars["items"]] == [(87.0, "87"), (9.0, "9 GB")] and bars["max"] == 87
+    assert make({"kind": "bars", "items": [{"label": "x", "value": 0}]})["max"] == 1  # nothing to divide by
+    assert make({"kind": "list", "items": ["Milk", {"text": "Eggs", "done": False}]})["items"] == [
+        {"text": "Milk", "done": None}, {"text": "Eggs", "done": False}]
+
+
+def test_showing_a_card(app, monkeypatch):
+    async def fake_html(html, zoom=1.0):
+        from PIL import Image
+        assert zoom == 1.25
+        return Image.new("RGB", (576, 300), "white")
+
+    monkeypatch.setattr(g2_api.g2_cards, "draw_html", fake_html)
+
+    async def scenario(client):
+        assert "paired" in (await g2_api.show_tool({"text": "hi"}))["error"]
+        auth = await paired(client)
+        assert (await g2_api.show_tool({"text": "hi"}))["status"] == "saved"  # the app has not been seen yet
+
+        async def feed(**params):
+            return await (await client.get("/api/g2/feed", params={"wait": 0, **params}, headers=auth)).json()
+
+        first = await feed()
+        assert [c["title"] for c in first["cards"]] == ["Clai"]
+        shown = await g2_api.show_tool({"kind": "number", "id": "temp", "value": "72°", "label": "Living room"})
+        assert shown["status"] == "shown"
+        news = await feed(since=first["seq"], boot=first["boot"])
+        card, = news["cards"]
+        assert (card["id"], card["pages"], len(news["card_ids"])) == ("temp", 1, 2)
+        assert not {"tiles", "html"} & card.keys()
+        tiles = (await (await client.get("/api/g2/card", params={"id": "temp"}, headers=auth)).json())["tiles"]
+        assert len(tiles) == 4 and tiles[0].startswith("iVBOR")
+        for bad in ({"id": "nope"}, {"id": "temp", "page": 1}, {"id": "temp", "page": "-1"}):
+            assert (await client.get("/api/g2/card", params=bad, headers=auth)).status == 404
+        assert (await client.get("/api/g2/card", params={"id": "temp"})).status == 401
+
+        g2_api.mirror_popup(panel_popups.hub.show_html("Deploy", "<b>ok</b>"))
+        await asyncio.gather(*g2_api._background)
+        panel = next(reversed(g2_api.feed.cards.values()))
+        assert (panel["title"], panel["pages"]) == ("Deploy", 1)
+
+        assert (await g2_api.show_tool({"action": "clear", "id": "temp"}))["cards"] == 1
+        assert "temp" not in (await feed(since=news["seq"], boot=news["boot"]))["card_ids"]
+        assert (await g2_api.show_tool({"action": "clear"}))["cards"] == 2
+
+    drive(app, scenario)
+
+
+def test_a_picture_that_cannot_be_drawn_says_so(monkeypatch):
+    async def broken(card):
+        raise RuntimeError("no browser")
+
+    monkeypatch.setattr(g2_api.g2_cards, "draw", broken)
+    feed = g2_api.Feed()
+    card = feed.show(g2_api.g2_cards.make_card({"kind": "html", "html": "<p>x"}))
+    asyncio.run(feed.draw_card(card))
+    assert "couldn't" in feed.cards_since(0)[0]["text"]
+
+
+def test_html_cards_cannot_reach_this_network():
+    allowed = g2_api.g2_cards._public_address
+    assert allowed("https://example.com/a.png") and allowed("data:image/png;base64,x")
+    for url in ("http://example.com/", "https://localhost/", "https://127.0.0.1/", "https://192.168.1.4/", "https://[::1]/",
+                "https://nas.local/", "https://box.tail1.ts.net/", "file:///etc/passwd", "https://169.254.169.254/"):
+        assert not allowed(url), url
+
+
+# -- smart home -----------------------------------------------------------------
+
+def test_home_remote(app, monkeypatch):
+    def entity(entity_id, state, action="toggle", name=None):
+        return {"entity_id": entity_id, "domain": entity_id.split(".")[0], "state": state, "name": name or entity_id, "action": action}
+
+    states = [entity("switch.fan", "off"), entity("light.desk", "on", name="Desk"), entity("scene.film", "2026-01-01", "run"),
+              entity("light.gone", "unavailable"), entity("siren.alarm", "off"), entity("sensor.temp", "21", None)]
+    calls = []
+
+    async def get_states():
+        return {"ok": True, "entities": states}
+
+    async def call_service(*args):
+        calls.append(args)
+        return {"ok": True}
+
+    monkeypatch.setattr(g2_api.homeassistant, "get_states", get_states)
+    monkeypatch.setattr(g2_api.homeassistant, "call_service", call_service)
+
+    async def scenario(client):
+        assert (await client.get("/api/g2/home")).status == 401
+        auth = await paired(client)
+        listed = await (await client.get("/api/g2/home", headers=auth)).json()
+        assert [(d["name"], d["state"]) for d in listed["devices"]] == [("Desk", "On"), ("scene.film", ""), ("switch.fan", "Off")]
+
+        async def switch(id):
+            res = await client.post("/api/g2/home", json={"id": id}, headers=auth)
+            return res.status, {d["id"]: d["state"] for d in (await res.json()).get("devices", [])}
+
+        assert (await switch("light.desk"))[1]["light.desk"] == "Off"
+        assert (await switch("scene.film"))[0] == 200
+        assert (await switch("siren.alarm"))[0] == 404  # not offered, so not allowed
+        assert calls == [("light", "turn_off", "light.desk"), ("scene", "turn_on", "scene.film")]
+
+    drive(app, scenario)
+
+
+# -- widget and alerts ------------------------------------------------------------
+
+def test_widget_and_alerts_need_the_key_and_a_paired_phone(app):
+    async def scenario(client):
+        key = g2_api._ext_key()
+        assert g2_api._ext_key() == key
+        for path in ("/api/g2/ext/wrong/widget", f"/api/g2/ext/{key}x/widget"):
+            assert (await client.get(path)).status == 404
+        assert (await client.post("/api/g2/ext/wrong/notify", json={})).status == 404
+        g2_api.feed.alerts.add("a1", "Hello", "World")
+        assert (await (await client.get(f"/api/g2/ext/{key}/widget")).json())["status"] == "Not paired"
+        assert (await (await client.post(f"/api/g2/ext/{key}/notify", json={})).json())["notification"] == {"available": False}
+        await paired(client)
+        res = await client.get(f"/api/g2/ext/{key}/widget")
+        assert res.headers["Cache-Control"] == "no-store"
+        data = await res.json()
+        assert data["status"] == "Ready" and data["face"].startswith("iVBOR")
+        assert all(len(str(data[k]).encode()) <= 512 for k in ("status", "time", "detail", "last"))
+
+        async def poll(body):
+            return (await (await client.post(f"/api/g2/ext/{key}/notify", **body)).json())["notification"]
+
+        assert await poll({"data": b"not json"}) == {"available": True, "id": "a1", "title": "Hello", "description": "World"}
+        assert (await poll({"json": {"receivedIds": []}}))["id"] == "a1"  # until it is confirmed
+        assert await poll({"json": {"receivedIds": ["a1", "unknown"]}}) == {"available": False}
+        question = panel_popups.hub.create_confirm("", "Ship it?")
+        asked = await poll({"json": {"receivedIds": []}})
+        assert asked["id"] == f"ask-{question['id']}" and "Ship it?" in asked["description"]
+        assert (await (await client.get(f"/api/g2/ext/{key}/widget")).json())["status"] == "Needs your answer"
+        assert (await poll({"json": {"receivedIds": [asked["id"]]}}))["available"] is False
+        assert g2_api._ext_key(new=True) != key
+        assert (await client.get(f"/api/g2/ext/{key}/widget")).status == 404
+
+    drive(app, scenario)
+
+
+def test_only_long_runs_you_were_not_watching_send_an_alert():
+    def finish(seconds, online):
+        feed = g2_api.Feed()
+        feed.last_poll = time.time() if online else 0
+        start = time.time() - seconds
+        for kind, ts, fields in (("receive", start, {"detail": g2_api.FROM_GLASSES + "build it"}), ("done", start + seconds, {"text": "Built."})):
+            feed.ingest({**event(kind, **fields), "ts": ts})
+        assert next(iter(feed.items.values()))["text"] == "build it"
+        return feed.alerts.next([], [])
+
+    assert finish(90, online=True) is None
+    assert finish(10, online=False) is None
+    alert = finish(90, online=False)
+    assert (alert["title"], alert["description"]) == ("Clai finished", "build it\nBuilt.")
 
 
 def test_dashboard_pages_require_a_login():

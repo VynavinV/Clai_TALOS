@@ -1,7 +1,8 @@
 # Clai for Even G2
 
-An Even Hub app that puts TALOS on Even G2 glasses: watch agents work,
-talk to Clai, answer its questions, and stop everything.
+An Even Hub app that puts TALOS on Even G2 glasses: talk to Clai, watch agents
+work, see cards it puts on the display, answer its questions, and switch things
+at home. A widget and alerts cover the time when the app is closed.
 
 It has its own server API (`src/g2_api.py`, `/api/g2/*`) and its own pairing.
 It shares nothing with the Meta glasses app in `android/`.
@@ -29,6 +30,11 @@ It shares nothing with the Meta glasses app in `android/`.
    npx evenhub create clai.ehpk --name Clai --tagline "TALOS on your glasses"
    ```
 
+   For the dashboard widget and alerts, add the key from the dashboard's
+   **Even G2** page: `TALOS_URL=… TALOS_KEY=… npm run pack`. The key is stored in
+   the package, and whoever has it can read Clai's status and alerts, so keep
+   such a build to yourself. They need Even Realities App 2.5 or newer.
+
    The Even app only lets a package reach the hosts it was packed for, so pack
    again if the address changes. A build stays private to your account until you
    promote it.
@@ -38,11 +44,11 @@ It shares nothing with the Meta glasses app in `android/`.
 
 ## Controls
 
-| Gesture | Home | Agents working | Talking | Reading | Question |
-|---|---|---|---|---|---|
-| Tap | Talk | Talk | Done | Talk | Pick the marked answer |
-| Swipe | Open the last answer | Switch agent | | Turn page | Move between pages and answers |
-| Double-tap | Close | Close | Cancel | Back | Leave it unanswered |
+| Gesture | Home | Agents working | Talking | Reading, cards | Question | Smart home |
+|---|---|---|---|---|---|---|
+| Tap | Pick the marked line, "Talk" at first | Talk | Done | Talk | Pick the marked answer | Switch |
+| Swipe | Move the mark | Switch agent | | Turn page, then the next card | Move between pages and answers | Move the mark |
+| Double-tap | Close | Close | Cancel | Back | Leave it unanswered | Back |
 
 Tap, then hold opens a menu anywhere: read full output, stop everything.
 
@@ -51,6 +57,29 @@ loud you are. Nothing is sent until you confirm the text.
 
 Questions start on "no" and ignore taps for the first second, so a stray tap
 can't approve anything.
+
+## Cards
+
+Clai puts lists, tables, bars, big numbers, line charts, text and small drawings
+on the display with its `glasses_show` tool: ask it to show you something. A card
+opens by itself, and the last ten stay under **Cards** until TALOS restarts.
+Cards sent to the Panel appear here too. Drawings and Panel cards need Chrome or
+Chromium on the TALOS machine.
+
+## Smart home
+
+**Smart home** appears once Home Assistant is set up in TALOS. It lists lights,
+scenes, switches, fans, helpers and scripts, up to 60.
+
+## Widget and alerts
+
+The widget shows what Clai is doing and its last answer. Alerts arrive when Clai
+needs an answer, when a run of over a minute finishes, and when Clai marks a card
+as worth interrupting for. The Even app fetches both about once a minute while it
+is running, so a question with a short time limit can expire first.
+
+After installing: add the widget to the glasses dashboard in the Even app, and
+allow notifications for Clai when it asks.
 
 ## Settings
 

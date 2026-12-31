@@ -1,7 +1,7 @@
 /** The screens, as functions from data to layout. */
 import { getTextWidth } from '@evenrealities/pretext'
-import type { Agent, Item } from './api'
-import { BRIGHT, DIM, heightFor, innerWidth, type Area, type Brightness, type Layout } from './layout'
+import type { Agent, Card, Device, Item, Tiles } from './api'
+import { BRIGHT, DIM, LOGO, heightFor, innerWidth, type Area, type Brightness, type Layout } from './layout'
 import { center, duration, oneLine, right, wrap } from './text'
 
 const W = 576
@@ -22,24 +22,27 @@ const titleBar = (title: string, aside = ''): Area[] => [
   plainArea('title', 0, 0, 416, 1, oneLine(title, 408), BRIGHT),
   plainArea('aside', 416, 0, 160, 1, right(oneLine(aside, 150), 150), DIM),
 ]
+/** Short enough to be read in full on the bottom line. */
+export const fitsHint = (text: string) => !text.includes('\n') && getTextWidth(text) <= FULL
 const hintBar = (text: string, x = 0): Area => plainArea('hint', x, 247, W - x, 1, text, DIM)
 
 // -- home ---------------------------------------------------------------------
 
-export function home(status: string, request: string, answer: string): Layout {
+export function home(d: { status: string; request: string; answer: string; options: string[]; selected: number }): Layout {
   const x = 180
   const w = W - x
   const inner = innerWidth(w, 4)
-  const last = request || answer
-    ? [request && oneLine(`You: ${request}`, inner), ...wrap(answer, inner).slice(0, answer ? 2 : 0).map((l) => oneLine(l, inner))].filter(Boolean).join('\n')
+  const last = d.request || d.answer
+    ? [d.request && `You: ${d.request}`, d.answer].filter(Boolean).map((l) => oneLine(l, inner)).join('\n')
     : 'Ask for anything.'
+  const menu = d.options.map((o, i) => mark(i === d.selected ? '▶' : ' ') + o)
+  const top = d.options.length > 2 ? 8 : 40
   return {
-    logo: { x: 34, y: 78 },
+    pictures: [{ x: 34, y: 78, w: LOGO, h: LOGO, src: 'logo' }],
     areas: [
-      plainArea('title', x, 46, w, 1, oneLine(status, inner), BRIGHT),
-      plainArea('last', x, 82, w, 3, last, DIM),
-      { ...card('talk', x, 184, 166, 1, center('Tap to talk', innerWidth(166, CARD.pad, CARD.border))), capture: true },
-      hintBar(answer ? 'Swipe for the last answer' : ' ', x),
+      plainArea('title', x, top, w, 1, oneLine(d.status, inner), BRIGHT),
+      plainArea('last', x, top + 34, w, 2, last, DIM),
+      { ...card('menu', x, top + 110, 250, menu.length, menu.join('\n')), capture: true },
     ],
   }
 }
@@ -204,15 +207,124 @@ export function labelsFit(options: string[]): boolean {
   return options.every((o) => getTextWidth(o) + 25 + 8 + 12 <= each)
 }
 
+// -- cards Clai shows -----------------------------------------------------------
+
+const ROWS = 7
+const PICTURE = { top: 38, w: 288, h: 104 }
+
+/** A card with pictures falls back to its words until they are drawn. */
+export const isPicture = (c: Card) => c.pages > 0
+
+export function cardPages(c: Card): number {
+  if (isPicture(c)) return c.pages
+  return Math.max(1, Math.ceil(cardLines(c) / (c.kind === 'table' ? ROWS - headerLines(c) : ROWS)))
+}
+
+const headerLines = (c: Card) => (c.columns?.length ? 2 : 0)
+
+function cardLines(c: Card): number {
+  if (c.kind === 'table') return c.rows!.length
+  if (c.kind === 'bars') return c.items!.length
+  return cardText(c).length
+}
+
+function cardText(c: Card): string[] {
+  if (c.kind !== 'list') return wrap(c.text, FULL)
+  return c.items!.flatMap((item) => {
+    const symbol = item.done == null ? '•' : item.done ? '●' : '○'
+    return wrap(item.text ?? '', FULL - 25).map((line, i) => mark(i ? '' : symbol) + line)
+  })
+}
+
+export function shownCard(d: { card: Card; page: number; tiles?: Tiles; hint: string }): Layout {
+  const { card: c, page } = d
+  const total = cardPages(c)
+  const frame = (...body: Area[]): Area[] => [
+    plainArea('title', 0, 0, 416, 1, oneLine(c.title, 408), BRIGHT),
+    plainArea('aside', 416, 0, 160, 1, right(dots(page, total), 150), DIM),
+    ...body,
+    hintBar(oneLine(d.hint, FULL, true)),
+  ]
+  const slice = <T>(all: T[], size = ROWS) => all.slice(page * size, (page + 1) * size)
+  const column = (id: string, x: number, w: number, lines: string[], bright: Brightness = BRIGHT) =>
+    plainArea(id, x, TOP, w, ROWS, lines.join('\n') || ' ', bright)
+
+  if (isPicture(c) && d.tiles) {
+    return {
+      areas: frame({ ...column('body', 0, W, []), capture: true }),
+      pictures: d.tiles.map((src, i) => ({ x: (i % 2) * PICTURE.w, y: PICTURE.top + (i > 1 ? PICTURE.h : 0), w: PICTURE.w, h: PICTURE.h, src: src ?? '' })),
+    }
+  }
+  if (c.kind === 'table') {
+    const count = c.rows![0].length
+    const cells = c.columns?.length ? [c.columns, ...c.rows!] : c.rows!
+    const widths = columnWidths(cells)
+    const rows = slice(c.rows!, ROWS - headerLines(c))
+    let x = 0
+    return { areas: frame(...Array.from({ length: count }, (_, i) => {
+      const inner = widths[i] - 8
+      const head = c.columns?.length ? [oneLine(c.columns[i], inner), '─'.repeat(Math.max(1, Math.floor(Math.min(inner, W) / getTextWidth('─'))))] : []
+      const area = { ...column(`column${i}`, x, widths[i], [...head, ...rows.map((r) => oneLine(r[i], inner))], i ? BRIGHT : 3), capture: i === 0 }
+      x += widths[i]
+      return area
+    })) }
+  }
+  if (c.kind === 'bars') {
+    const items = slice(c.items!)
+    const label = Math.min(230, 12 + Math.max(...c.items!.map((i) => getTextWidth(i.label!))))
+    const value = Math.min(170, 12 + Math.max(...c.items!.map((i) => getTextWidth(i.display!))))
+    const room = W - label - value
+    return { areas: frame(
+      { ...column('labels', 0, label, items.map((i) => oneLine(i.label!, label - 8)), DIM), capture: true },
+      column('bars', label, room, items.map((i) => bar(i.value! / c.max!, room - 8))),
+      column('values', W - value, value, items.map((i) => oneLine(i.display!, value - 8))),
+    ) }
+  }
+  return { areas: frame({ ...column('body', 0, W, slice(cardText(c))), capture: true }) }
+}
+
+const dots = (page: number, total: number) =>
+  total < 2 ? '' : total <= 6 ? Array.from({ length: total }, (_, i) => (i === page ? '●' : '○')).join(' ') : `${page + 1} / ${total}`
+
+/** Eighths of a block make the length exact to a few pixels. */
+function bar(part: number, width: number): string {
+  const eighths = Math.round(Math.min(1, part) * Math.floor(width / getTextWidth('█')) * 8)
+  return '█'.repeat(Math.floor(eighths / 8)) + ['', '▏', '▎', '▍', '▌', '▋', '▊', '▉'][eighths % 8] || '▏'
+}
+
+/** Every column as wide as it needs, the widest giving way when that is too much. */
+function columnWidths(rows: string[][]): number[] {
+  const need = rows[0].map((_, i) => 24 + Math.max(...rows.map((r) => getTextWidth(r[i]))))
+  while (need.reduce((a, b) => a + b) > W) need[need.indexOf(Math.max(...need))] -= 4
+  const spare = Math.floor((W - need.reduce((a, b) => a + b)) / need.length)
+  return need.map((n) => n + Math.min(spare, 60))
+}
+
+// -- smart home -----------------------------------------------------------------
+
+export function devices(d: { list: Device[]; selected: number; switching: boolean }): Layout {
+  const from = clampTo(d.selected - 3, 0, Math.max(0, d.list.length - ROWS))
+  const rows = d.list.slice(from, from + ROWS)
+  const on = d.list.filter((i) => i.state === 'On').length
+  const state = (i: Device, n: number) =>
+    n + from === d.selected && d.switching ? '…' : i.action === 'run' ? 'Run' : i.state === 'On' ? '● On' : i.state === 'Off' ? '○ Off' : i.state
+  return { areas: [
+    ...titleBar('Home', `${on} on`),
+    { ...plainArea('names', 0, TOP, 436, ROWS, rows.map((i, n) => oneLine(mark(n + from === d.selected ? '▶' : ' ') + i.name, 428, true)).join('\n'), BRIGHT), capture: true },
+    plainArea('states', 436, TOP, 140, ROWS, rows.map((i, n) => oneLine(state(i, n), 132)).join('\n'), BRIGHT),
+    hintBar('Tap to switch     Double-tap to go back'),
+  ] }
+}
+
+const clampTo = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
+
 // -- reading and messages -------------------------------------------------------
 
 export function reader(d: { title: string; pages: string[]; page: number }): Layout {
-  const n = d.pages.length
-  const dots = n < 2 ? '' : n <= 6 ? d.pages.map((_, i) => (i === d.page ? '●' : '○')).join(' ') : `${d.page + 1} / ${n}`
   return {
     areas: [
       { ...plainArea('title', 0, 0, 416, 1, oneLine(d.title, 408), DIM) },
-      plainArea('aside', 416, 0, 160, 1, right(dots, 150), BRIGHT),
+      plainArea('aside', 416, 0, 160, 1, right(dots(d.page, d.pages.length), 150), BRIGHT),
       { ...plainArea('body', 0, TOP, W, READER.lines, d.pages[d.page], BRIGHT), capture: true },
       hintBar('Tap to talk     Double-tap to go back'),
     ],

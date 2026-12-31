@@ -4539,6 +4539,7 @@ async def handle_api_tools_get(request):
         "email_execute": True,
         "pa_system": True,
         "panel_popup": True,
+        "glasses_show": True,
         "browser_start_chrome_debug": True,
         "browser_connect": True,
         "browser_run": True,

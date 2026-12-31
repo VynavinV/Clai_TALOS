@@ -12,9 +12,18 @@ Endpoints for the G2 app (bearer token, except pairing):
     POST /api/g2/transcribe  the whole recording at once (app 0.1.0)
     POST /api/g2/prompt      {id, answer}     answer: yes | no
     POST /api/g2/stop
+    GET  /api/g2/card        ?id&page         -> picture tiles of a card
+    GET  /api/g2/home                         -> smart home devices
+    POST /api/g2/home        {id}             switch one, or run a scene
+
+For the Even app itself, which sends no login. The packed app carries a key in
+the address instead (see _ext_key):
+    GET  /api/g2/ext/{key}/widget             -> the dashboard widget
+    POST /api/g2/ext/{key}/notify {receivedIds} -> the next alert
 
 Endpoints for the dashboard's /g2 page (session + CSRF):
     GET  /api/g2/devices, POST /api/g2/pair-code, POST /api/g2/devices/revoke
+    GET  /api/g2/ext-key, POST /api/g2/ext-key (a new one)
 
 The feed is a long-poll rather than a stream: the Even app moves the plugin to
 a different WebView when the phone locks, and a cursor survives that move.
@@ -37,6 +46,8 @@ import activity_tracker
 import AI
 import core
 import db
+import g2_cards
+import homeassistant
 import interrupt_hub
 import mobile_api
 import panel_popups
@@ -53,6 +64,12 @@ MAX_DICTATIONS = 4
 MAX_ITEM_CHARS = 1500
 MAX_WAIT_S = 25.0
 AGENT_LINGER_S = 300
+# The app asks for news at least this often while it is open.
+ONLINE_S = 45
+# Runs shorter than this finish while you are still looking.
+ALERT_AFTER_S = 60
+# Marks a request spoken on the glasses, so Clai knows what the user sees.
+FROM_GLASSES = "[From my Even G2 glasses] "
 # Deltas arrive several times a second; the glasses can't redraw that fast.
 COALESCE_S = 0.35
 
@@ -96,6 +113,7 @@ _STEPS = {
     "schedule_cron": ("Schedule", ("name",)),
     "panel_popup": ("Ask you", ("question", "title")),
     "subagent_status": ("Check on agents", ()),
+    "glasses_show": ("Show on glasses", ("title",)),
 }
 
 
@@ -156,6 +174,9 @@ class Feed:
         self._open_text: dict[str, int] = {}
         self._open_steps: dict[str, list[tuple[str, int]]] = {}
         self._max = max_items
+        self.cards: collections.OrderedDict[str, dict] = collections.OrderedDict()
+        self.alerts = g2_cards.Alerts()
+        self.last_poll = 0.0
         self._waiters: set[asyncio.Event] = set()
 
     # -- writing ------------------------------------------------------------
@@ -223,7 +244,7 @@ class Feed:
 
         if kind == "receive":
             self._touch(agent, ts, "running", "Starting")
-            self.push(agent, "you", plain(event.get("detail", "")), ts)
+            self.push(agent, "you", plain(str(event.get("detail", "")).removeprefix(FROM_GLASSES)), ts)
         elif kind in ("thinking", "reasoning"):
             self._touch(agent, ts, "running", "Thinking", parent)
             self._wake()
@@ -255,6 +276,8 @@ class Feed:
                     self._update(item, kind="answer", text=answer)
                 else:
                     self.push(agent, "answer", answer, ts)
+            if agent == "orchestrator":
+                self._announce(ts, answer)
             self._touch(agent, ts, "done", "Finished", parent)
             self._open_steps.pop(agent, None)
         # Anything that isn't more streamed text closes the open paragraph.
@@ -270,6 +293,65 @@ class Feed:
             if item["kind"] == "answer" and item["text"][:400] == text[:400]:
                 return
         self.push("orchestrator", "answer", text)
+
+    @property
+    def online(self) -> bool:
+        return time.time() - self.last_poll < ONLINE_S
+
+    def _announce(self, ts: float, answer: str) -> None:
+        """A long run finished while the app was closed."""
+        run = self.agents.get("orchestrator")
+        if self.online or not run or ts - run["started"] < ALERT_AFTER_S:
+            return
+        request = next((i["text"] for i in reversed(self.items.values()) if i["kind"] == "you"), "")
+        self.alerts.add(f"done-{self.boot}-{self.seq}", "Clai finished", "\n".join(filter(None, (request[:120], answer[:400]))))
+
+    # -- cards ----------------------------------------------------------------
+
+    def show(self, card: dict, alert: bool = False) -> dict:
+        """Add a card, or replace the one with the same id."""
+        self.seq += 1
+        card = {**card, "id": card["id"] or f"card-{self.seq}", "n": self.seq, "ts": time.time(), "alert": alert}
+        before = self.cards.pop(card["id"], None)
+        # A card being redrawn keeps its old picture until the new one is ready.
+        old = before["tiles"] if before and card["kind"] == before["kind"] == "html" else []
+        card["tiles"] = card.get("tiles") or old
+        card["pages"] = len(card["tiles"])
+        self.cards[card["id"]] = card
+        while len(self.cards) > g2_cards.MAX_CARDS:
+            self.cards.popitem(last=False)
+        if alert and not self.online:
+            self.alerts.add(f"card-{self.boot}-{self.seq}", card["title"], f"{card['text'] or 'Clai has something to show you.'}")
+        self._wake()
+        return card
+
+    def clear_card(self, card_id: str = "") -> int:
+        gone = [card_id] if card_id in self.cards else [] if card_id else list(self.cards)
+        for key in gone:
+            del self.cards[key]
+        if gone:
+            self.seq += 1
+            self._wake()
+        return len(gone)
+
+    async def draw_card(self, card: dict) -> None:
+        """Pictures follow a moment after the card's text."""
+        try:
+            tiles = await g2_cards.draw(card)
+        except Exception as exc:
+            logger.warning("could not draw a %s card: %s", card["kind"], str(exc)[:300])
+            self.seq += 1
+            text = "This picture couldn't be drawn." if card["text"] == "Drawing…" else card["text"]
+            card.update(n=self.seq, text=text, tiles=[], pages=0)
+            self._wake()
+            return
+        if self.cards.get(card["id"]) is card:  # not replaced meanwhile
+            self.seq += 1
+            card.update(n=self.seq, tiles=tiles, pages=len(tiles))
+            self._wake()
+
+    def cards_since(self, cursor: int) -> list[dict]:
+        return [{k: v for k, v in c.items() if k not in ("tiles", "html", "points", "zoom")} for c in self.cards.values() if c["n"] > cursor]
 
     # -- reading ------------------------------------------------------------
 
@@ -316,7 +398,8 @@ class Feed:
                     if remaining > COALESCE_S and wait_s:
                         await asyncio.sleep(COALESCE_S)
                         state = self.snapshot()
-                    return {"ok": True, "boot": self.boot, "seq": self.seq, "items": self.since(cursor), **state}
+                    return {"ok": True, "boot": self.boot, "seq": self.seq, "items": self.since(cursor),
+                            "cards": self.cards_since(cursor), "card_ids": list(self.cards), "home": _home_ready(), **state}
                 try:
                     # Prompts and stops don't pass through ingest(): recheck.
                     await asyncio.wait_for(event.wait(), min(remaining, 1.0))
@@ -368,10 +451,17 @@ async def _collect() -> None:
 
 
 async def _collector_lifecycle(_app):
-    task = asyncio.create_task(_collect())
+    async def tidy():
+        while True:
+            await asyncio.sleep(60)
+            await g2_cards.close_idle_browser()
+
+    tasks = [asyncio.create_task(_collect()), asyncio.create_task(tidy())]
     yield
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await g2_cards.close_browser()
 
 
 # ---------------------------------------------------------------------------
@@ -393,6 +483,7 @@ def _init_db() -> None:
                    revoked INTEGER NOT NULL DEFAULT 0
                )"""
         )
+        conn.execute("CREATE TABLE IF NOT EXISTS g2_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 
 
 def _hash(value: str) -> str:
@@ -529,7 +620,7 @@ async def _run(user_id: int, text: str) -> None:
         core.interrupt_user_run(user_id)
     async with lock:
         try:
-            await core.process_message(user_id, text, send)
+            await core.process_message(user_id, FROM_GLASSES + text, send)
         except Exception:
             logger.exception("G2 run failed")
             feed.push("orchestrator", "error", "That failed. Check the TALOS logs.")
@@ -549,6 +640,7 @@ async def handle_feed(request):
         wait_s = min(max(float(request.query.get("wait", "20")), 0.0), MAX_WAIT_S)
     except ValueError:
         return _error("since and wait must be numbers", 400)
+    feed.last_poll = time.time()
     if request.query.get("boot") != feed.boot:
         cursor = 0  # TALOS restarted (or first poll): old cursors mean nothing
         wait_s = 0
@@ -659,6 +751,158 @@ async def handle_stop(_request):
 
 
 # ---------------------------------------------------------------------------
+# Cards
+# ---------------------------------------------------------------------------
+
+def _paired() -> bool:
+    with db._conn() as conn:
+        return conn.execute("SELECT 1 FROM g2_tokens WHERE revoked = 0 LIMIT 1").fetchone() is not None
+
+
+async def show_tool(args: dict) -> dict:
+    """The glasses_show tool."""
+    if str(args.get("action") or "show").strip().lower() == "clear":
+        return {"status": "cleared", "cards": feed.clear_card(str(args.get("id") or "").strip())}
+    if not _paired():
+        return {"error": "No Even G2 glasses are paired. The user can pair them on the dashboard's Even G2 page."}
+    try:
+        card = g2_cards.make_card(args)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    if card["kind"] in ("number", "line"):
+        card["tiles"] = await g2_cards.draw(card)  # takes a few milliseconds
+    card = feed.show(card, alert=args.get("alert") is True)
+    if card["kind"] == "html":
+        _spawn(feed.draw_card(card))
+    if feed.online:
+        return {"status": "shown", "id": card["id"], "note": "On the glasses now. Send the same id to update it in place."}
+    return {"status": "saved", "id": card["id"], "note": "The glasses app is closed. The card is waiting under Cards."
+            + (" An alert was queued." if card["alert"] else " Use alert=true if they should be told right away.")}
+
+
+def mirror_popup(popup: dict) -> None:
+    """A Panel card, redrawn for the glasses."""
+    if not _paired():
+        return
+    # Made for a tablet, so it is laid out narrower and enlarged.
+    card = {**g2_cards.make_card({"id": f"panel-{popup['id']}", "kind": "html", "title": popup["title"],
+                                  "html": popup["html"], "text": popup.get("text")}), "zoom": 1.25}
+    _spawn(feed.draw_card(feed.show(card)))
+
+
+async def handle_card(request):
+    card = feed.cards.get(request.query.get("id", ""))
+    page = request.query.get("page", "0")
+    if card is None or not page.isdecimal() or int(page) >= len(card["tiles"]):
+        return _error("That card is gone.", 404)
+    return web.json_response({"ok": True, "tiles": card["tiles"][int(page)]})
+
+
+# ---------------------------------------------------------------------------
+# Smart home
+# ---------------------------------------------------------------------------
+
+_HOME_DOMAINS = ("light", "scene", "switch", "fan", "input_boolean", "script")
+MAX_HOME_DEVICES = 60
+
+
+def _home_ready() -> bool:
+    return homeassistant.is_enabled() and homeassistant.is_configured()
+
+
+async def _home_devices() -> dict:
+    result = await homeassistant.get_states()
+    if not result.get("ok"):
+        return {"error": result.get("error") or "Home Assistant is not reachable."}
+    devices = [
+        {"id": e["entity_id"], "name": plain(e["name"], 60), "action": e["action"],
+         "state": "" if e["action"] == "run" else "On" if e["state"] == "on" else "Off" if e["state"] == "off" else plain(e["state"], 20)}
+        for e in result["entities"] if e["domain"] in _HOME_DOMAINS and (e["action"] == "run" or e["state"] not in ("unavailable", "unknown"))
+    ]
+    devices.sort(key=lambda d: (_HOME_DOMAINS.index(d["id"].split(".")[0]), d["name"].lower()))
+    return {"ok": True, "devices": devices[:MAX_HOME_DEVICES]}
+
+
+async def handle_home(request):
+    result = await _home_devices()
+    if request.method == "POST" and "error" not in result:
+        wanted = (await _body(request)).get("id")
+        device = next((d for d in result["devices"] if d["id"] == wanted), None)
+        if device is None:
+            return _error("That device isn't available.", 404)
+        # Say which way instead of "toggle": a repeated request does no harm.
+        service = "turn_off" if device["state"] == "On" else "turn_on"
+        done = await homeassistant.call_service(device["id"].split(".")[0], service, device["id"])
+        if not done.get("ok"):
+            return _error(done.get("error") or "That didn't work.", 502)
+        if device["action"] != "run":
+            device["state"] = "Off" if service == "turn_off" else "On"
+    return web.json_response(result, status=502 if "error" in result else 200)
+
+
+# ---------------------------------------------------------------------------
+# Dashboard widget and alerts, fetched by the Even app
+# ---------------------------------------------------------------------------
+
+def _ext_key(new: bool = False) -> str:
+    """The Even app can't log in for a widget, so the address it was packed
+    with holds a secret. It reads status text and alerts, nothing else."""
+    with db._conn() as conn:
+        row = None if new else conn.execute("SELECT value FROM g2_settings WHERE key = 'ext_key'").fetchone()
+        if row:
+            return row["value"]
+        key = secrets.token_urlsafe(24)
+        conn.execute("INSERT OR REPLACE INTO g2_settings (key, value) VALUES ('ext_key', ?)", (key,))
+        return key
+
+
+def _ext_route(handler):
+    async def wrapped(request):
+        response = mobile_api._enforce_https_guard(request)
+        if response is None:
+            ok = hmac.compare_digest(_hash(request.match_info["key"]), _hash(_ext_key()))
+            response = await handler(request) if ok else _error("Not found", 404)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    return wrapped
+
+
+def widget_view() -> dict:
+    """What the widget says, as finished text."""
+    if not _paired():
+        return {"status": "Not paired", "time": "", "detail": "Open Clai and pair your phone.", "last": "", "face": g2_cards.face("ready")}
+    state = feed.snapshot()
+    items = list(feed.items.values())
+    running = [a for a in state["agents"] if a["status"] == "running"]
+    request = next((i for i in reversed(items) if i["kind"] == "you"), None)
+    answer = next((i for i in reversed(items) if i["kind"] == "answer" and i["agent"] == "orchestrator"), None)
+    mood, status, detail = "ready", "Ready", ""
+    if state["prompts"]:
+        mood, status, detail = "asking", "Needs your answer", state["prompts"][0]["text"] or state["prompts"][0]["title"]
+    elif state["busy"]:
+        mood, status = "working", f"{len(running)} agents working" if len(running) > 1 else "Working"
+        step = next((i for i in reversed(items) if i["kind"] == "tool" and i["state"] == "running"), None)
+        detail = f"{step['label']} {step['detail']}" if step else request["text"] if request else ""
+    elif request:
+        detail = f"You: {request['text']}"
+    last = answer["text"] if answer and not state["prompts"] else ""
+    return {"status": status, "time": time.strftime("Updated %H:%M"), "detail": plain(detail, 110), "last": plain(last, 220).replace("\n", " "),
+            "face": g2_cards.face(mood)}
+
+
+async def handle_widget(_request):
+    return web.json_response(await asyncio.to_thread(widget_view))
+
+
+async def handle_notify(request):
+    received = (await _body(request)).get("receivedIds")
+    questions = [p for p in panel_popups.hub.pending_list() if p["kind"] == "confirm"]
+    alert = feed.alerts.next(received if isinstance(received, list) else [], questions) if _paired() else None
+    return web.json_response({"notification": {"available": True, **alert} if alert else {"available": False}})
+
+
+# ---------------------------------------------------------------------------
 # Dashboard side
 # ---------------------------------------------------------------------------
 
@@ -674,6 +918,10 @@ async def handle_pair_code(request):
     return web.json_response({
         "ok": True, "code": new_pair_code(), "expires_s": PAIR_CODE_TTL_S, "server": _deps["request_origin"](request),
     })
+
+
+async def handle_ext_key(request):
+    return web.json_response({"ok": True, "key": _ext_key(new=request.method == "POST"), "server": _deps["request_origin"](request)})
 
 
 async def handle_revoke(request):
@@ -693,6 +941,12 @@ def setup_routes(app: web.Application, *, require_auth, require_auth_csrf, read_
     app.router.add_post("/api/g2/pair-code", require_auth_csrf(handle_pair_code))
     app.router.add_post("/api/g2/devices/revoke", require_auth_csrf(handle_revoke))
 
+    app.router.add_get("/api/g2/ext-key", require_auth(handle_ext_key))
+    app.router.add_post("/api/g2/ext-key", require_auth_csrf(handle_ext_key))
+
+    app.router.add_get("/api/g2/ext/{key}/widget", _ext_route(handle_widget))
+    app.router.add_post("/api/g2/ext/{key}/notify", _ext_route(handle_notify))
+
     app.router.add_post("/api/g2/pair", _app_route(handle_pair, needs_token=False))
     app.router.add_get("/api/g2/feed", _app_route(handle_feed))
     app.router.add_post("/api/g2/message", _app_route(handle_message))
@@ -700,5 +954,8 @@ def setup_routes(app: web.Application, *, require_auth, require_auth_csrf, read_
     app.router.add_post("/api/g2/transcribe", _app_route(handle_transcribe))
     app.router.add_post("/api/g2/prompt", _app_route(handle_prompt))
     app.router.add_post("/api/g2/stop", _app_route(handle_stop))
-    for path in ("pair", "feed", "message", "dictate", "transcribe", "prompt", "stop"):
+    app.router.add_get("/api/g2/card", _app_route(handle_card))
+    app.router.add_get("/api/g2/home", _app_route(handle_home))
+    app.router.add_post("/api/g2/home", _app_route(handle_home))
+    for path in ("pair", "feed", "message", "dictate", "transcribe", "prompt", "stop", "card", "home"):
         app.router.add_route("OPTIONS", f"/api/g2/{path}", _preflight)

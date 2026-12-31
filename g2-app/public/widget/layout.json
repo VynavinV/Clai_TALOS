@@ -1,0 +1,104 @@
+{
+  "card": {
+    "containerTotalNum": 5,
+    "textObject": [
+      {
+        "containerID": 2,
+        "containerName": "status",
+        "xPosition": 96,
+        "yPosition": 18,
+        "width": 240,
+        "height": 28,
+        "content": ""
+      },
+      {
+        "containerID": 3,
+        "containerName": "time",
+        "xPosition": 96,
+        "yPosition": 50,
+        "width": 240,
+        "height": 28,
+        "content": ""
+      },
+      {
+        "containerID": 4,
+        "containerName": "detail",
+        "xPosition": 16,
+        "yPosition": 96,
+        "width": 320,
+        "height": 56,
+        "content": ""
+      },
+      {
+        "containerID": 5,
+        "containerName": "last",
+        "xPosition": 16,
+        "yPosition": 168,
+        "width": 320,
+        "height": 112,
+        "content": ""
+      }
+    ],
+    "imageObject": [
+      {
+        "containerID": 1,
+        "containerName": "face",
+        "xPosition": 16,
+        "yPosition": 16,
+        "width": 64,
+        "height": 64
+      }
+    ]
+  },
+  "expanded": {
+    "containerTotalNum": 5,
+    "textObject": [
+      {
+        "containerID": 2,
+        "containerName": "status",
+        "xPosition": 96,
+        "yPosition": 18,
+        "width": 456,
+        "height": 28,
+        "content": ""
+      },
+      {
+        "containerID": 3,
+        "containerName": "time",
+        "xPosition": 96,
+        "yPosition": 50,
+        "width": 456,
+        "height": 28,
+        "content": ""
+      },
+      {
+        "containerID": 4,
+        "containerName": "detail",
+        "xPosition": 16,
+        "yPosition": 96,
+        "width": 544,
+        "height": 56,
+        "content": ""
+      },
+      {
+        "containerID": 5,
+        "containerName": "last",
+        "xPosition": 16,
+        "yPosition": 168,
+        "width": 544,
+        "height": 112,
+        "content": ""
+      }
+    ],
+    "imageObject": [
+      {
+        "containerID": 1,
+        "containerName": "face",
+        "xPosition": 16,
+        "yPosition": 16,
+        "width": 64,
+        "height": 64
+      }
+    ]
+  }
+}

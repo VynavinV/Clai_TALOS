@@ -1702,6 +1702,54 @@ def _get_all_tools(include_subagent: bool = True, include_telegram: bool = False
         {
             "type": "function",
             "function": {
+                "name": "glasses_show",
+                "description": (
+                    "Put a card on the user's Even G2 smart glasses, a small green see-through display. Use it when "
+                    "they ask to see something on their glasses, when a request starts with [From my Even G2 glasses] and "
+                    "the answer is a list, steps, numbers, a comparison or a trend, or to keep a live status up (send the "
+                    "same id again to update it). Then keep the spoken reply to one short sentence. Prefer the simple "
+                    "kinds: they are sharp and appear at once."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["show", "clear"], "description": "Default show. clear removes the card with this id, or all cards"},
+                        "id": {"type": "string", "description": "Name for a card you will update, like build-status"},
+                        "title": {"type": "string", "description": "A few words"},
+                        "kind": {
+                            "type": "string", "enum": ["text", "list", "table", "bars", "number", "line", "html"],
+                            "description": (
+                                "text: short text. list: items with optional done, for steps and checklists. table: up to 4 "
+                                "narrow columns. bars: labelled amounts or progress. number: one big value. line: a trend. "
+                                "html: a custom drawing, slower"
+                            ),
+                        },
+                        "text": {"type": "string", "description": "text: the content. number, line, html: one line shown while the picture is drawn"},
+                        "items": {
+                            "type": "array", "items": {"type": "object"},
+                            "description": "list: {text, done?}. bars: {label, value, display?}, display being how the value reads, like 87%",
+                        },
+                        "max": {"type": "number", "description": "bars: the full length, like 100 for percentages"},
+                        "columns": {"type": "array", "items": {"type": "string"}, "description": "table: headings"},
+                        "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": "table: cells"},
+                        "value": {"type": "string", "description": "number: the value with its unit, like 72°"},
+                        "label": {"type": "string", "description": "number, line: what it measures"},
+                        "note": {"type": "string", "description": "number: a smaller second line"},
+                        "points": {"type": "array", "items": {"type": "number"}, "description": "line: values, oldest first"},
+                        "start": {"type": "string", "description": "line: name of the first point, like Mon"},
+                        "end": {"type": "string", "description": "line: name of the last point"},
+                        "html": {
+                            "type": "string",
+                            "description": "html: self-contained, 576 px wide and 208 px high (taller becomes pages). White and grey on black, thick lines, text at least 20px",
+                        },
+                        "alert": {"type": "boolean", "description": "Also notify them if the glasses app is closed. Only for things worth interrupting for"},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "browser_start_chrome_debug",
                 "description": "Start Google Chrome with remote debugging enabled so TALOS can attach to your existing logged-in browser state.",
                 "parameters": {
@@ -2372,6 +2420,7 @@ _TOOL_CATEGORIES: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "custom_tools": ("build and manage your own tools", ("create_tool", "delete_tool", "list_dynamic_tools")),
     "assistant": ("PA system and model preferences", ("pa_system", "set_model_prefs")),
+    "glasses": ("show cards on the user's Even G2 smart glasses", ("glasses_show",)),
     "smart_home": ("control the user's Home Assistant smart home", ("homeassistant_execute",)),
 }
 
@@ -2852,6 +2901,12 @@ async def _execute_tool_call(
                 )
                 if "error" in created:
                     return json.dumps(created, indent=2)
+                try:
+                    import g2_api
+
+                    g2_api.mirror_popup(created)
+                except Exception:
+                    logger.exception("Could not copy the Panel card to the glasses")
                 return json.dumps(
                     {
                         "status": "shown",
@@ -2869,6 +2924,11 @@ async def _execute_tool_call(
                 return json.dumps(panel_popups.hub.dismiss(popup_id), indent=2)
 
             return json.dumps({"error": f"Unknown action: {action}. Use confirm, show_html, or dismiss."}, indent=2)
+
+        elif tool_name == "glasses_show":
+            import g2_api  # it imports this module
+
+            return json.dumps(await g2_api.show_tool(tool_args), indent=2, ensure_ascii=False)
 
         elif tool_name == "browser_start_chrome_debug":
             result = await browser_automation.start_chrome_debug(

@@ -1,0 +1,52 @@
+{
+  "layout": "layout.json",
+  "config": {},
+  "interval": {
+    "seconds": 60
+  },
+  "data": {
+    "interval": 60,
+    "endpoint": "https://your-talos.example.ts.net/api/g2/ext/KEY/widget",
+    "request": {
+      "method": "GET",
+      "url": "https://your-talos.example.ts.net/api/g2/ext/KEY/widget"
+    },
+    "responseMap": {
+      "status": "$.status",
+      "time": "$.time",
+      "detail": "$.detail",
+      "last": "$.last",
+      "face": "$.face"
+    }
+  },
+  "notify": {
+    "interval": 60,
+    "endpoint": "https://your-talos.example.ts.net/api/g2/ext/KEY/notify"
+  },
+  "defaultData": {
+    "config": {},
+    "response": {
+      "status": "Clai",
+      "time": "Connecting",
+      "detail": "",
+      "last": ""
+    }
+  },
+  "bindings": {
+    "status": {
+      "from": "data.status"
+    },
+    "time": {
+      "from": "data.time"
+    },
+    "detail": {
+      "from": "data.detail"
+    },
+    "last": {
+      "from": "data.last"
+    },
+    "face": {
+      "from": "data.face"
+    }
+  }
+}

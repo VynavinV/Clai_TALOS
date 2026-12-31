@@ -4,21 +4,21 @@ import {
   type EvenAppBridge, type RebuildPageContainer,
 } from '@evenrealities/even_hub_sdk'
 import { MENU, type App, type Mic } from './app'
-import { LOGO, structure, type Layout } from './layout'
+import { structure, type Layout } from './layout'
 import type { Store } from './pairing'
 import logo from './logo.png?inline'
 
-const LOGO_BOX = { containerID: 20, containerName: 'logo', width: LOGO, height: LOGO }
+const pictureName = (i: number) => ({ containerID: 20 + i, containerName: `picture${i}` })
 
-function page({ areas, logo }: Layout) {
+function page({ areas, pictures = [] }: Layout) {
   return {
-    containerTotalNum: areas.length + (logo ? 1 : 0),
+    containerTotalNum: areas.length + pictures.length,
     textObject: areas.map((a, i) => ({
       containerID: i + 1, containerName: a.id, xPosition: a.x, yPosition: a.y, width: a.w, height: a.h,
       paddingLength: a.pad, borderWidth: a.border ? 1 : 0, borderColor: a.border, borderRadius: a.border ? 8 : 0,
       textColor: a.bright, isEventCapture: a.capture ? 1 : 0, content: (a.text || ' ').slice(0, 1000),
     })),
-    imageObject: logo ? [{ ...LOGO_BOX, xPosition: logo.x, yPosition: logo.y }] : [],
+    imageObject: pictures.map((p, i) => ({ ...pictureName(i), xPosition: p.x, yPosition: p.y, width: p.w, height: p.h })),
     // Must be sent with every rebuild: leaving it out clears the menu.
     menuObject: { menuItems: [
       { itemName: 'Read full output', itemID: MENU.read },
@@ -27,7 +27,7 @@ function page({ areas, logo }: Layout) {
   } as unknown as RebuildPageContainer
 }
 
-const logoBytes = async () => Array.from(new Uint8Array(await (await fetch(logo)).arrayBuffer()))
+const pngBytes = (src: string) => Array.from(atob(src === 'logo' ? logo.split(',')[1] : src), (c) => c.charCodeAt(0))
 
 /** One slow Bluetooth hop must not freeze the app. */
 const limit = <T>(work: Promise<T>, fallback: T, ms = 5000): Promise<T> =>
@@ -36,7 +36,6 @@ const limit = <T>(work: Promise<T>, fallback: T, ms = 5000): Promise<T> =>
 export class Glasses {
   private wanted: Layout = { areas: [] }
   private shown: Layout | null = null
-  private logoDue = false
   private queue: Promise<unknown> = Promise.resolve()
   private drawing = false
 
@@ -61,8 +60,8 @@ export class Glasses {
   }
 
   private built(layout: Layout | null): void {
-    this.shown = layout && { ...layout, areas: layout.areas.map((a) => ({ ...a })) }
-    this.logoDue = !!layout?.logo
+    // Pictures start out blank, whatever they are meant to show.
+    this.shown = layout && { areas: layout.areas.map((a) => ({ ...a })), pictures: layout.pictures?.map((p) => ({ ...p, src: '' })) }
   }
 
   draw = (layout: Layout): void => {
@@ -97,13 +96,23 @@ export class Glasses {
         sent = true
         if (structure(this.shown) !== structure(this.wanted)) break
       }
-      // Pictures are slow, so the logo waits until every word is up.
-      if (!sent && this.logoDue) {
-        this.logoDue = false
-        await limit(this.bridge.updateImageRawData({ ...LOGO_BOX, imageData: await logoBytes() } as any), null as any)
-        sent = true
-      }
+      // Pictures are slow, so they wait until every word is up, and go one at
+      // a time so that a newer screen never waits for more than one of them.
+      if (!sent) sent = await this.sendPicture()
     }
+  }
+
+  /** Send the first picture that is out of date, if there is one. */
+  private async sendPicture(): Promise<boolean> {
+    const wanted = this.wanted.pictures ?? []
+    const i = wanted.findIndex((p, n) => p.src !== this.shown!.pictures![n].src)
+    if (i < 0) return false
+    const { src } = wanted[i]
+    // A picture can be replaced but not removed.
+    if (!src) { this.shown = null; return true }
+    this.shown!.pictures![i].src = src // not tried again if it fails: words matter more
+    await limit(this.bridge.updateImageRawData({ ...pictureName(i), imageData: pngBytes(src) } as any), null as any)
+    return true
   }
 
   redraw(): void { this.shown = null; this.draw(this.wanted) }

@@ -15,6 +15,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- G2 cards: Clai can put lists, tables, bars, numbers, charts and drawings on the glasses with the new `glasses_show` tool, and Panel cards show up there too.
+- G2 smart home remote for Home Assistant devices.
+- G2 dashboard widget, and alerts when Clai needs an answer or finishes a long run while the app is closed.
 - Even G2 glasses app (`g2-app/`): live agent feed, dictation that shows your words as you speak, yes/no questions, and stop, with its own API (`/api/g2`) and pairing page (`/g2`). Separate from the Meta glasses app. Setup is in `g2-app/README.md`.
 - Long-running task support: agents that use their whole round budget while still making progress now earn continuation budgets (`MAX_TASK_CONTINUATIONS`, default 6) instead of stopping at the cap.
 - Context hygiene for long runs: tool results are truncated into agent context (`MAX_TOOL_RESULT_CHARS`) and older tool results inside a run are compacted past `MAX_RUN_CONTEXT_CHARS`.
