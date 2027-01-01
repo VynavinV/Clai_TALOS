@@ -872,15 +872,15 @@ async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     # Full emergency stop: the orchestrator run AND its background swarm.
     # Without this, /stop killed the conductor but left raid subagents running.
-    agents_stopped = AI.stop_background_subagents(uid)
-    # A confirm the stopped run was waiting on must not swallow a later
-    # bare "yes"/"no" chat reply.
-    panel_popups.hub.dismiss_pending_confirms()
+    # Runs TALOS started itself to follow up on background agents only exist in core.
+    stopped = core.stop_user_runs(uid)
+    agents_stopped = stopped["agents_stopped"]
     task = _active_run_tasks.get(uid)
-    if (task is None or task.done()) and agents_stopped == 0:
+    task_running = task is not None and not task.done()
+    if not (task_running or stopped["run_stopped"] or agents_stopped):
         await update.message.reply_text("Nothing is running right now.")
         return
-    if task is not None and not task.done():
+    if task_running and not stopped["run_stopped"]:
         task.cancel()
     message = "Stopping the current job"
     if agents_stopped:

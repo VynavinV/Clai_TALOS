@@ -43,6 +43,9 @@ time, is the slow path.
 - Background (`background: true`): you keep working. When the subagent finishes,
   its result arrives as a `[SUBAGENT RESULT]` message between your rounds —
   incorporate it into your final answer. Up to 8 background subagents at once.
+- If your turn is already over, you get a new one that starts with
+  `[BACKGROUND AGENT RESULTS]`. Finish the task from there and report to the
+  user. Failed and timed-out subagents are reported the same way.
 
 ## Telegram Messaging
 

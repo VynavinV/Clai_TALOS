@@ -39,6 +39,110 @@ def get_user_run_lock(user_id: int) -> asyncio.Lock:
     return locks.setdefault(int(user_id), asyncio.Lock())
 
 
+# ---------------------------------------------------------------------------
+# Background agent results that arrive after the orchestrator's turn is over
+# ---------------------------------------------------------------------------
+
+# Starts the prompt of a turn that TALOS, not the user, began.
+FOLLOWUP_PREFIX = "[BACKGROUND AGENT RESULTS]"
+
+_PENDING_RESULTS: dict[int, list[dict]] = {}
+_FOLLOWUP_WORKERS: dict[int, asyncio.Task] = {}
+# Follow-up turns in a row since the user's last message.
+_FOLLOWUP_CHAIN: dict[int, int] = {}
+
+
+def queue_background_result(result: dict) -> None:
+    """Give a finished background agent's result to the orchestrator in a new turn.
+
+    `result` is the payload AI builds: user_id, send_func, role, task, status, result.
+    """
+    user_id = int(result["user_id"])
+    if result.get("send_func") is None:
+        logger.warning("background agent [%s] finished with no one to report to", result.get("role"))
+        return
+    _PENDING_RESULTS.setdefault(user_id, []).append(result)
+    worker = _FOLLOWUP_WORKERS.get(user_id)
+    if worker is None or worker.done():
+        _FOLLOWUP_WORKERS[user_id] = asyncio.create_task(_followup_worker(user_id))
+
+
+def _drop_pending_results(user_id: int | None = None) -> bool:
+    """Forget results waiting for a turn. Returns whether there were any."""
+    if user_id is None:
+        dropped = any(_PENDING_RESULTS.values())
+        _PENDING_RESULTS.clear()
+        return dropped
+    return bool(_PENDING_RESULTS.pop(user_id, None))
+
+
+async def _followup_worker(user_id: int) -> None:
+    while _PENDING_RESULTS.get(user_id):
+        send_func = _PENDING_RESULTS[user_id][0]["send_func"]
+        # Agents started together usually finish close together: give the rest
+        # a moment so the user gets one report instead of one per agent.
+        siblings = AI.running_siblings(send_func)
+        if siblings:
+            await asyncio.wait(siblings, timeout=_int_env("TALOS_FOLLOWUP_WAIT_S", 120, 0))
+
+        # Poll instead of queueing on the lock, so a message the user sends
+        # meanwhile goes first. Some channels run without the lock.
+        lock = get_user_run_lock(user_id)
+        while lock.locked() or user_id in _ACTIVE_RUNS:
+            await asyncio.sleep(0.5)
+        async with lock:
+            pending = _PENDING_RESULTS.pop(user_id, [])
+            batch = [r for r in pending if r["send_func"] is send_func]
+            rest = [r for r in pending if r["send_func"] is not send_func]
+            if rest:
+                _PENDING_RESULTS[user_id] = rest
+            if not batch:  # stopped while waiting
+                continue
+            # A task of its own, so stopping the turn doesn't stop this worker.
+            turn = asyncio.create_task(_run_followup(user_id, batch, send_func))
+            await asyncio.wait({turn})
+            if not turn.cancelled() and turn.exception():
+                logger.error("Follow-up turn failed for user %s", user_id, exc_info=turn.exception())
+
+
+def _format_results(batch: list[dict]) -> str:
+    limit = max(500, min(6000, 48000 // len(batch)))
+    return "\n\n".join(
+        f"[{r['role']}] {r['status']}\nTask: {r['task'][:300]}\nResult: {r['result'][:limit]}" for r in batch
+    )
+
+
+async def _run_followup(user_id: int, batch: list[dict], send_func) -> None:
+    async def report_raw(intro: str) -> None:
+        report = f"{intro}\n\n{_format_results(batch)}"
+        db.add_message(user_id, "assistant", report)
+        await _send_with_optional_voice(send_func, report)
+
+    chain = _FOLLOWUP_CHAIN.get(user_id, 0) + 1
+    limit = _int_env("TALOS_FOLLOWUP_MAX_CHAIN", 10, 1)
+    if chain > limit:
+        await report_raw(
+            f"I've continued this on my own {limit} times since your last message, so I'm pausing here. "
+            "Send a message to keep going. Latest results:"
+        )
+        return
+    _FOLLOWUP_CHAIN[user_id] = chain
+
+    still_running = len(AI.running_siblings(send_func))
+    prompt = (
+        f"{FOLLOWUP_PREFIX} This is not a message from the user. Background agents you started "
+        "finished after your last turn ended:\n\n"
+        f"{_format_results(batch)}\n\n"
+        f"Agents from that batch still running: {still_running}.\n"
+        "Pick the user's task back up from the conversation: check these results, do whatever steps "
+        "are left, and tell the user the outcome. If an agent failed, retry that part or say plainly "
+        "what failed. Only promise a later update if an agent is still running or you start one now."
+    )
+    outcome = await process_message(user_id, prompt, send_func, _followup=True)
+    if outcome == "failed":
+        await report_raw("I couldn't finish the follow-up, so here is what the background agents returned:")
+
+
 def stop_user_runs(user_id: int) -> dict:
     """Emergency stop: cancel the user's orchestrator run and its swarm.
 
@@ -49,7 +153,7 @@ def stop_user_runs(user_id: int) -> dict:
     # bare "yes"/"no" chat reply.
     panel_popups.hub.dismiss_pending_confirms()
     task = _ACTIVE_RUNS.get(user_id)
-    run_stopped = False
+    run_stopped = _drop_pending_results(user_id)
     if task is not None and not task.done():
         task.cancel()
         run_stopped = True
@@ -64,7 +168,7 @@ def stop_all_runs() -> dict:
     """
     agents_stopped = AI.stop_background_subagents()
     panel_popups.hub.dismiss_pending_confirms()
-    runs_stopped = 0
+    runs_stopped = int(_drop_pending_results())
     for task in list(_ACTIVE_RUNS.values()):
         if not task.done():
             task.cancel()
@@ -402,27 +506,34 @@ async def _acknowledge_user_interrupt(user_id: int, text: str, send_func, handle
     )
 
 
-async def process_message(user_id: int, text: str, send_func, model_override: str | None = None) -> None:
-    """Run a chat turn, registered so an emergency stop can cancel it."""
+async def process_message(
+    user_id: int, text: str, send_func, model_override: str | None = None, _followup: bool = False
+) -> str:
+    """Run a chat turn, registered so an emergency stop can cancel it.
+
+    Returns "done", "stopped" or "failed".
+    """
+    if not _followup:
+        _FOLLOWUP_CHAIN.pop(user_id, None)
     run_task = asyncio.current_task()
     _ACTIVE_RUNS[user_id] = run_task
     # A stale interrupt flag (a run that died before consuming it) must not
     # mislabel this run's cancellation later.
     _INTERRUPTED_BY_USER.discard(user_id)
     try:
-        await _process_message_impl(user_id, text, send_func, model_override)
+        return await _process_message_impl(user_id, text, send_func, model_override)
     finally:
         if _ACTIVE_RUNS.get(user_id) is run_task:
             _ACTIVE_RUNS.pop(user_id, None)
 
 
-async def _process_message_impl(user_id: int, text: str, send_func, model_override: str | None = None) -> None:
+async def _process_message_impl(user_id: int, text: str, send_func, model_override: str | None = None) -> str:
     stripped = text.lower().strip().rstrip("!")
 
     if stripped == "/clear":
         deleted = db.clear_history(user_id)
         await _send_with_optional_voice(send_func, f"Chat cleared ({deleted} messages removed). Memories preserved.")
-        return
+        return "done"
 
     if stripped == "/raid":
         enabled = db.set_raid_mode(user_id, not db.get_raid_mode(user_id))
@@ -434,11 +545,11 @@ async def _process_message_impl(user_id: int, text: str, send_func, model_overri
             )
         else:
             await _send_with_optional_voice(send_func, "RAID MODE OFF. Back to normal limits.")
-        return
+        return "done"
 
     if stripped in GREETINGS:
         await _send_with_optional_voice(send_func, "hello I am Clai TALOS")
-        return
+        return "done"
 
     watchdog_task: asyncio.Task | None = None
     watcher_task: asyncio.Task | None = None
@@ -460,6 +571,7 @@ async def _process_message_impl(user_id: int, text: str, send_func, model_overri
     # Register this run so messages that arrive while we work can stop it
     # (the user's new message outranks the running task) and so /stop works.
     handle = interrupt_hub.register(user_id)
+    outcome = "stopped"
     interrupt_event = asyncio.Event()
     tracked_send = _build_activity_send(send_func, watchdog_state)
 
@@ -492,7 +604,7 @@ async def _process_message_impl(user_id: int, text: str, send_func, model_overri
                 # history coherent, acknowledge, and let the new turn run.
                 _INTERRUPTED_BY_USER.discard(user_id)
                 await _acknowledge_user_interrupt(user_id, text, send_func, handle)
-                return
+                return outcome
 
             if watchdog_state.get("cancelled_by_watchdog") and watchdog_state.get("retries_left", 0) > 0:
                 watchdog_state["retries_left"] -= 1
@@ -526,7 +638,7 @@ async def _process_message_impl(user_id: int, text: str, send_func, model_overri
                     if user_id in _INTERRUPTED_BY_USER:
                         _INTERRUPTED_BY_USER.discard(user_id)
                         await _acknowledge_user_interrupt(user_id, text, send_func, handle)
-                        return
+                        return outcome
                     raise
                 # Recovery message the restarted run sees as a system
                 # intervention at its first round boundary.
@@ -553,13 +665,13 @@ async def _process_message_impl(user_id: int, text: str, send_func, model_overri
                         # retry: stop, acknowledge, let the new turn run.
                         _INTERRUPTED_BY_USER.discard(user_id)
                         await _acknowledge_user_interrupt(user_id, text, send_func, handle)
-                        return
+                        return outcome
                     await _send_with_optional_voice(
                         send_func,
                         "The task stayed hung even after a recovery restart and was stopped. "
                         "Try a narrower request, or check the logs for what is blocking it.",
                     )
-                    return
+                    return outcome
             else:
                 # Either the user stopped the task (/stop, shutdown) or it was
                 # cancelled with no retries left. Both mean: unfinished work.
@@ -568,8 +680,9 @@ async def _process_message_impl(user_id: int, text: str, send_func, model_overri
                     "The task was stopped before it finished. If you didn't stop it yourself, "
                     "it stayed hung after recovery attempts — check the logs, or try a narrower request.",
                 )
-                return
+                return outcome
 
+        outcome = "done"
         if AI.was_already_sent(reply):
             # The agent answered through send_telegram_message; the user has it.
             logger.info("Final reply already delivered via message tool; not resending")
@@ -581,16 +694,23 @@ async def _process_message_impl(user_id: int, text: str, send_func, model_overri
                 "I could not produce a usable final response for that request. Please try again or split it into smaller steps.",
             )
     except Exception as error:
+        outcome = "failed"
         failure = _format_failure_message(error)
         await _send_with_optional_voice(send_func, f"Execution failed. {failure}")
     finally:
         interrupt_hub.unregister(user_id, handle)
+        # Results that landed while the turn was closing were never read.
+        unread = handle.take_unread_results()
+        if outcome != "stopped":
+            for result in unread:
+                queue_background_result(result)
         turn = _ACTIVE_AGENT_TURNS.get(user_id)
         if turn is not None and turn.done():
             _ACTIVE_AGENT_TURNS.pop(user_id, None)
         await _cancel_task(watchdog_task)
         await _cancel_task(watcher_task)
         await _cancel_task(progress_task)
+    return outcome
 
 
 async def process_image_message(user_id: int, text: str, image_b64: str, send_func) -> None:

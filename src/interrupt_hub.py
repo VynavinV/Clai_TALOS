@@ -40,6 +40,16 @@ class RunHandle:
         return True
 
 
+    def take_unread_results(self) -> list[dict]:
+        """Subagent results that arrived after the run last checked its queue."""
+        results = []
+        while not self.queue.empty():
+            item = self.queue.get_nowait()
+            if item.get("source") == "subagent":
+                results.append(item)
+        return results
+
+
 _handles: dict[int, RunHandle] = {}
 
 

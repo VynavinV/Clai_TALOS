@@ -106,7 +106,10 @@ CSRF_COOKIE = "talos_csrf"
 sessions: dict[str, dict] = {}
 csrf_tokens: dict[str, float] = {}
 login_attempts: dict[str, list] = {}
-web_chat_locks: dict[int, asyncio.Lock] = {}
+# Web chat messages sent after the request that started them was answered, by
+# web user id. The chat page polls for them and confirms what it received.
+web_late_events: dict[int, list[dict]] = {}
+MAX_WEB_LATE_EVENTS = 50
 MAX_ATTEMPTS = 5
 LOCKOUT_SECONDS = 300
 CSRF_MAX_AGE = 3600
@@ -1155,11 +1158,15 @@ def require_auth(handler):
 
 
 def _get_web_chat_lock(user_id: int) -> asyncio.Lock:
-    lock = web_chat_locks.get(user_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        web_chat_locks[user_id] = lock
-    return lock
+    return core.get_user_run_lock(user_id)
+
+
+def _add_web_late_event(user_id: int, event: dict) -> None:
+    queue = web_late_events.setdefault(user_id, [])
+    # Time-based, so ids keep growing across restarts.
+    last_id = queue[-1]["id"] if queue else 0
+    queue.append({**event, "id": max(last_id + 1, time.time_ns() // 1_000_000)})
+    del queue[:-MAX_WEB_LATE_EVENTS]
 
 
 def _get_web_user_id(request) -> int:
@@ -1947,21 +1954,21 @@ def _to_image_event(photo_path: str, caption: str = "", message: str = "") -> di
         return event
 
 
-def _build_web_send_func(events: list[dict]):
+def _build_web_send_func(add_event):
     async def send_func(message: str = "", voice: bool = False, photo_path: str | None = None, document_path: str | None = None, caption: str = "") -> None:
         text = str(message or "")
         if document_path:
             resolved = _resolve_image_path(str(document_path or ""))
-            events.append({"type": "document", "text": str(caption or message or "").strip(), "path": resolved})
+            add_event({"type": "document", "text": str(caption or message or "").strip(), "path": resolved})
             return
         if photo_path:
-            events.append(_to_image_event(str(photo_path), str(caption or ""), text))
+            add_event(_to_image_event(str(photo_path), str(caption or ""), text))
             return
         if voice:
-            events.append({"type": "voice", "text": text})
+            add_event({"type": "voice", "text": text})
             return
         if text.strip():
-            events.append({"type": "text", "text": text})
+            add_event({"type": "text", "text": text})
 
     return send_func
 
@@ -4483,7 +4490,16 @@ async def handle_api_chat(request):
         )
         text = (text + "\n\n" + upload_note).strip() if text else upload_note
 
-    send_func = _build_web_send_func(events)
+    responded = False
+
+    def add_event(event: dict) -> None:
+        # Background agents report long after this request has its response.
+        if responded:
+            _add_web_late_event(user_id, event)
+        else:
+            events.append(event)
+
+    send_func = _build_web_send_func(add_event)
     lock = _get_web_chat_lock(user_id)
 
     if lock.locked():
@@ -4505,7 +4521,21 @@ async def handle_api_chat(request):
             security_logger.exception("Web chat execution failed")
             events.append({"type": "error", "text": "Execution failed. Check logs for details."})
 
+    responded = True
     return web.json_response({"ok": True, "events": events})
+
+
+@require_auth
+async def handle_api_chat_late(request):
+    """Messages that arrived after their request ended. `after` confirms receipt."""
+    try:
+        after = int(request.query.get("after", "0"))
+    except ValueError:
+        return web.json_response({"error": "after must be a number"}, status=400)
+    user_id = _get_web_user_id(request)
+    waiting = [e for e in web_late_events.get(user_id, []) if e["id"] > after]
+    web_late_events[user_id] = waiting
+    return web.json_response({"ok": True, "events": waiting})
 
 
 @require_auth
@@ -5229,6 +5259,7 @@ async def main():
     web_app.router.add_post("/api/raid/toggle", handle_api_raid_toggle)
     web_app.router.add_post("/api/stop", handle_api_stop)
     web_app.router.add_post("/api/chat", handle_api_chat)
+    web_app.router.add_get("/api/chat/late", handle_api_chat_late)
     web_app.router.add_get("/api/activity/history", handle_api_activity_history)
     web_app.router.add_get("/api/activity/stream", handle_api_activity_stream)
     web_app.router.add_get("/api/diagnostics/run", handle_api_diagnostics_run)

@@ -788,6 +788,8 @@ Requests are proxied through the TALOS server, so the token never reaches the br
 | `MAX_RUN_CONTEXT_CHARS` | `160000` | Past this, older tool results inside a run are compacted |
 | `BACKGROUND_SUBAGENT_MAX` | `8` | Concurrent background subagents |
 | `RAID_BACKGROUND_SUBAGENT_MAX` | `100` | Background subagent cap while raid mode is on |
+| `TALOS_FOLLOWUP_WAIT_S` | `120` | How long a follow-up turn waits for the other background subagents from the same run, so they are reported together |
+| `TALOS_FOLLOWUP_MAX_CHAIN` | `10` | Follow-up turns in a row without a user message before it pauses and sends the raw results |
 | `MODEL_CALL_TIMEOUT_S` | `300` | Idle timeout for one model call (reasoning models think slowly) |
 | `MODEL_CALL_RETRIES` | `1` | Retries of the SAME model on timeout before erroring (no mid-task model switch) |
 | `MAX_SUBAGENT_TOOL_ROUNDS` | `20` | Subagent tool rounds cap |
@@ -917,7 +919,7 @@ The orchestrator can delegate work to subagents with `spawn_subagent` and monito
 ### Foreground vs background
 
 - **Foreground** (default): the orchestrator blocks until the subagent finishes and gets its result as the tool output. Best for short, focused passes (research, review, planning).
-- **Background** (`background: true`): the tool returns immediately with a `subagent_id`. The subagent keeps working detached while the orchestrator continues other work, its final result is delivered automatically between rounds as a `[SUBAGENT RESULT]` message, and progress can be checked any time with `subagent_status`. Use this for anything expected to run over ~15 minutes (idle timeout up to 86400s; set `timeout_s` explicitly for long jobs, e.g. 3600).
+- **Background** (`background: true`): the tool returns immediately with a `subagent_id`. The subagent keeps working detached while the orchestrator continues other work, its final result is delivered automatically between rounds as a `[SUBAGENT RESULT]` message, and progress can be checked any time with `subagent_status`. If the orchestrator's turn is already over, it is woken in a new turn with the results (failures included) to finish the task and report back. Use this for anything expected to run over ~15 minutes (idle timeout up to 86400s; set `timeout_s` explicitly for long jobs, e.g. 3600).
 
 ### Parallelism
 

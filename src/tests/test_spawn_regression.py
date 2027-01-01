@@ -25,6 +25,8 @@ def _mock_runner(monkeypatch, result_text="done"):
         return json.dumps({"ok": True, "result": result_text, "role": role})
 
     monkeypatch.setattr(AI, "_run_subagent", fake_run_subagent)
+    # These tests stop at the spawn; the follow-up turn would call a model.
+    monkeypatch.setattr("core.queue_background_result", lambda result: None)
 
     async def fake_send(msg="", **kw):
         return None

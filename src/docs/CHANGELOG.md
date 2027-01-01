@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Tasks no longer stall after a background agent finishes. If the orchestrator's turn was over, it never heard about the result; now it gets a new turn to finish the task and report back. This also covers agents that fail or time out, and results that arrive just as a turn is ending.
+- Web chat shows messages sent after the original request ended, such as background agent reports. They used to be lost.
+- Telegram `/stop` also stops follow-up turns TALOS started itself.
 - "Stop all" on the dashboard and Panel stops every run and agent. It only reached runs started from web chat, so Telegram, cron, and glasses runs kept going.
 - Answering a pending yes/no question through the mobile API answers it instead of stopping the run that asked.
 - Telegram and the mobile API share one lock per user, so a message from one replaces the other's run instead of running alongside it.

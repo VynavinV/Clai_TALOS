@@ -316,6 +316,8 @@
 
 <script>
 const STORAGE_KEY = 'talos_native_chat_history_v1';
+const LATE_KEY = 'talos_native_chat_last_late_id';
+const LATE_POLL_MS = 5000;
 const MAX_ATTACH_BYTES = 10 * 1024 * 1024;
 
 const state = {
@@ -671,6 +673,25 @@ async function sendMessage() {
   }
 }
 
+// Background agents finish after the request that started them, so their
+// reports are collected here.
+async function pollLateMessages() {
+  try {
+    const res = await fetch('/api/chat/late?after=' + (localStorage.getItem(LATE_KEY) || '0'));
+    if (res.ok) {
+      const events = (await res.json()).events || [];
+      if (events.length) {
+        localStorage.setItem(LATE_KEY, String(events[events.length - 1].id));
+        pushBackendEvents(events);
+        if (state.isSending) setTyping(true);
+      }
+    }
+  } catch (e) {
+    // Offline or restarting: unconfirmed messages come with the next poll.
+  }
+  setTimeout(pollLateMessages, LATE_POLL_MS);
+}
+
 async function clearChat() {
   if (state.isSending) return;
   state.history = [];
@@ -705,7 +726,7 @@ document.getElementById('chatInput').addEventListener('keydown', function(e) {
   }
 });
 
-boot().catch(function(err) {
+boot().then(pollLateMessages).catch(function(err) {
   const body = document.getElementById('chatBody');
   body.innerHTML = '<div class="msg error">Failed to initialize chat: ' + escapeHtml(String(err.message || err)) + '</div>';
 });

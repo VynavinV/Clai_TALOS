@@ -103,6 +103,15 @@ def stop_background_subagents(user_id: int | None = None) -> int:
     return stopped
 
 
+def running_siblings(send_func) -> list[asyncio.Task]:
+    """Tasks of background subagents still working for the run that owns `send_func`."""
+    return [
+        entry["task"]
+        for entry in _BACKGROUND_SUBAGENTS.values()
+        if entry.get("send_func") is send_func and entry.get("task") is not None and not entry["task"].done()
+    ]
+
+
 def background_subagent_cap(raid: bool = False) -> int:
     return max(1, RAID_BACKGROUND_SUBAGENT_MAX if raid else _BACKGROUND_SUBAGENT_MAX)
 
@@ -362,8 +371,8 @@ def _build_system(
         "running a multi-step tool sequence: STOP. That is a subagent's job. Spawn one "
         "with the exact instructions you were about to follow yourself.\n"
         "- Free yourself: for self-contained work, spawn with background=true and END your "
-        "turn after the confirmation — results are delivered when they finish, and you "
-        "stay available for the user's next message. Use foreground batches only when "
+        "turn after the confirmation — you are woken with the results when they finish, and you "
+        "stay available for the user's next message until then. Use foreground batches only when "
         "you need the results to compose THIS reply.\n\n"
         "PARALLELIZE BY DEFAULT:\n"
         "- If a request has two or more independent parts (several files, pages, sources, topics, "
@@ -841,8 +850,8 @@ async def _compact_run_context(messages: list[dict], keep_recent: int = 12, task
 
 
 # Long-running subagents spawned with background=true live here until they
-# finish. Results are pushed into the parent run's interrupt queue when the
-# orchestrator is still alive, or sent straight to the user otherwise.
+# finish. Results are pushed into the parent run's interrupt queue while the
+# orchestrator is still working; otherwise core starts a new turn with them.
 _BACKGROUND_SUBAGENTS: dict[str, dict] = {}
 
 
@@ -3327,6 +3336,7 @@ async def _execute_tool_call(
                 "error": None,
                 "parent_agent": _agent_id,
                 "user_id": user_id,
+                "send_func": send_func,
             }
 
             async def _run_and_record() -> str:
@@ -3395,8 +3405,8 @@ async def _execute_tool_call(
             if background:
                 # Long-running detached subagent: return immediately, keep
                 # working elsewhere. When it finishes, the result is pushed
-                # into this run's interrupt queue (delivered between rounds)
-                # and, if the parent run already ended, straight to the user.
+                # into this run's interrupt queue (delivered between rounds).
+                # If the run has ended, core wakes the orchestrator with it.
                 running = [e for e in _BACKGROUND_SUBAGENTS.values() if e.get("status") == "running"]
                 # Raid mode is a live global toggle: read it here rather than
                 # threading a parameter through every call site. (This gate
@@ -3419,27 +3429,32 @@ async def _execute_tool_call(
 
                 async def _background_runner() -> None:
                     result_json = await _run_and_record()
+                    outcome = str(entry.get("result") or entry.get("error") or result_json)
                     payload = {
                         "text": (
-                            f"Background subagent [{role}] finished task: {task[:200]}\n"
-                            f"Result: {str(entry.get('result') or result_json)[:3000]}"
+                            f"Background subagent [{role}] ended ({entry['status']}). Task: {task[:200]}\n"
+                            f"Result: {outcome[:3000]}"
                         ),
                         "source": "subagent",
+                        # For core, if the run ends before reading this.
+                        "user_id": user_id,
+                        "send_func": send_func,
+                        "role": role,
+                        "task": task,
+                        "status": entry["status"],
+                        "result": outcome,
                     }
+                    delivered = False
                     if interrupt_hub.queue_is_live(_interrupt_queue):
                         try:
                             _interrupt_queue.put_nowait(payload)
+                            delivered = True
                         except asyncio.QueueFull:
                             pass
-                    elif send_func is not None and entry.get("status") == "done":
-                        # Parent run already ended; make sure the user sees it.
-                        try:
-                            await _send_via_send_func(
-                                send_func,
-                                f"Background subagent finished.\n\nTask: {task[:300]}\n\nResult: {str(entry.get('result'))[:3000]}\n[{role}]",
-                            )
-                        except Exception:
-                            pass
+                    if not delivered:
+                        import core
+
+                        core.queue_background_result(payload)
                     # Opportunistic cleanup: keep the registry bounded.
                     finished = [
                         k for k, e in _BACKGROUND_SUBAGENTS.items()
@@ -3461,8 +3476,9 @@ async def _execute_tool_call(
                         "timeout_s": wall_timeout,
                         "instruction": (
                             "The subagent is now running detached and will keep the user updated on "
-                            "Telegram. Continue other work. Its final result will be delivered to you "
-                            "automatically when it finishes; you can also call subagent_status to check."
+                            "Telegram. Continue other work, or end your turn. Its result is delivered to "
+                            "you when it finishes, and if your turn is over you get a new one to act on "
+                            "it. You can also call subagent_status to check."
                         ),
                     },
                     indent=2,

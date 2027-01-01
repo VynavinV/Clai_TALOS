@@ -244,7 +244,9 @@ class Feed:
 
         if kind == "receive":
             self._touch(agent, ts, "running", "Starting")
-            self.push(agent, "you", plain(str(event.get("detail", "")).removeprefix(FROM_GLASSES)), ts)
+            said = str(event.get("detail", ""))
+            if not said.startswith(core.FOLLOWUP_PREFIX):
+                self.push(agent, "you", plain(said.removeprefix(FROM_GLASSES)), ts)
         elif kind in ("thinking", "reasoning"):
             self._touch(agent, ts, "running", "Thinking", parent)
             self._wake()
