@@ -236,6 +236,8 @@
     word-break: break-all;
   }
 
+  .panel p a { color: #7dd3fc; }
+
   .step {
     margin-bottom: 0.8rem;
     border-left: 2px solid rgba(79, 211, 255, 0.35);
@@ -364,6 +366,7 @@
     <a href="/keys" class="nav-item"><span>&#9919;</span> API Keys</a>
     <a href="/tools" class="nav-item"><span>&#9881;</span> Tools</a>
     <a href="/claistore" class="nav-item"><span>&#11088;</span> ClaiStore</a>
+    <a href="/companion" class="nav-item"><span>&#128187;</span> Companion</a>
     <a href="/settings" class="nav-item"><span>&#9881;</span> Settings</a>
     <a href="/docs" class="nav-item active"><span>&#128214;</span> Docs</a>
     <a href="/projects" class="nav-item"><span>&#9830;</span> Projects</a>
@@ -482,6 +485,54 @@ git push
       <p class="footer-note">
         Tip: keep operational secrets out of public docs pages. Public docs should contain placeholders only.
       </p>
+    </article>
+
+    <article class="panel span-12" id="companion">
+      <h2>Companion app: use your other computers</h2>
+      <p>
+        Lets Clai run commands, open apps and links, and work with files on your Mac, Windows or Linux computer, while
+        TALOS keeps running where it is. The <a href="/companion">Companion</a> page has the downloads, the exact steps
+        for your system, and help if something doesn't work.
+      </p>
+
+      <div class="step">
+        <div class="n">Step 1</div>
+        <h3>Turn on Tailscale</h3>
+        <p>
+          On the computer Clai should use, install Tailscale and sign in with the same account as the TALOS computer.
+        </p>
+      </div>
+
+      <div class="step">
+        <div class="n">Step 2</div>
+        <h3>Install the app</h3>
+        <p>
+          Open <a href="/companion">Companion</a> there. Download the app and open it, or paste the one-line command.
+          A downloaded copy has to be confirmed the first time; the page shows how.
+        </p>
+      </div>
+
+      <div class="step">
+        <div class="n">Step 3</div>
+        <h3>Click Allow</h3>
+        <p>
+          Your dashboard opens and asks about the computer. On a Mac, also say yes when the system asks about your folders.
+        </p>
+      </div>
+
+      <div class="step">
+        <div class="n">Step 4</div>
+        <h3>Ask</h3>
+        <p>
+          "Set up a Node project in Documents on my Mac", "open github.com on my laptop", "send me the PDF on my desktop".
+        </p>
+      </div>
+
+      <div class="callout">
+        Once allowed, Clai can do anything there that you can, without asking each time. The robot icon in the menu bar
+        or system tray can pause it, show what Clai did, or remove it. You can also remove a computer on the Companion
+        page.
+      </div>
     </article>
 
     <article class="panel span-12" id="glasses">

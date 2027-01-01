@@ -1,0 +1,68 @@
+name: Companion App
+
+# Tests the companion app on every platform. On master, a version that has no
+# release yet is built and published, which is where the dashboard's download
+# links point. To release: raise the version in companion/main.go and in
+# src/companion_api.py.
+
+on:
+  push:
+    branches: [ master ]
+    paths: [ "companion/**", ".github/workflows/companion-release.yml" ]
+  pull_request:
+    paths: [ "companion/**", ".github/workflows/companion-release.yml" ]
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: companion
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: companion/go.mod
+          cache-dependency-path: companion/go.sum
+      - run: go vet ./...
+      - run: go test ./...
+
+  release:
+    needs: test
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: macos-latest # the only one that can build all four downloads
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is this version out already?
+        id: version
+        run: |
+          tag="companion-v$(sed -n 's/^const version = "\(.*\)"$/\1/p' companion/main.go)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" > /dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-go@v5
+        if: steps.version.outputs.new == 'true'
+        with:
+          go-version-file: companion/go.mod
+          cache-dependency-path: companion/go.sum
+      - name: Build
+        if: steps.version.outputs.new == 'true'
+        run: |
+          companion/build.sh
+          cd companion/dist
+          shasum -a 256 * > SHA256SUMS.txt
+      - name: Publish
+        if: steps.version.outputs.new == 'true'
+        # Not "latest": that one is TALOS itself, which its installer looks up.
+        run: |
+          gh release create "${{ steps.version.outputs.tag }}" companion/dist/* \
+            --target "$GITHUB_SHA" --latest=false --title "Companion app ${{ steps.version.outputs.tag }}" \
+            --notes "Lets Clai use your Mac, Windows or Linux computer. Install it from the Companion page of your TALOS dashboard."

@@ -411,7 +411,7 @@ async def _real_activity_watcher(state: dict) -> None:
         while True:
             evt = await queue.get()
             evt_type = evt.get("type", "")
-            if evt_type in {"thinking", "model", "tool", "command", "spawn", "done", "receive", "stream", "reasoning", "result"}:
+            if evt_type in {"thinking", "model", "tool", "command", "spawn", "done", "receive", "stream", "reasoning", "result", "working"}:
                 state["last_real_activity"] = time.monotonic()
                 if evt_type in _SUMMARY_EVENT_TYPES:
                     state["last_event_desc"] = _summarize_event(evt)

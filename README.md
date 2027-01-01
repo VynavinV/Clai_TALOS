@@ -401,6 +401,7 @@ This behavior is Linux-specific.
 - [Advanced File Support](#advanced-file-support)
 - [Google Ecosystem Integration](#google-ecosystem-integration)
 - [Himalaya Email Integration](#himalaya-email-integration)
+- [Companion App](#companion-app)
 - [Browser Automation Notes](#browser-automation-notes)
 - [Projects Gateway](#projects-gateway)
 - [Data Storage and Persistence](#data-storage-and-persistence)
@@ -468,6 +469,7 @@ TALOS is designed as the practical infrastructure this project needed from the b
 | Browser automation | CDP-driven Chrome automation | `src/browser_automation.py` |
 | Google bridge | OAuth + Google action execution | `src/google_integration.py` |
 | Email bridge | Himalaya CLI operations | `src/email_tools.py` |
+| Your computers | Commands, apps, links and files on your Mac, Windows and Linux computers | `src/companion_api.py`, `companion/` |
 | Advanced file support | XLSX and DOCX operations | `src/spreadsheet_tools.py`, `src/docx_tools.py` |
 | Live projects | Static project serving + registration | `src/gateway.py` |
 
@@ -572,6 +574,8 @@ Main pages:
 - API key management UI.
 - `/settings`
 - Bot/runtime/integration configuration UI, including Home Assistant connection and recovery/timeout knobs.
+- `/companion`
+- Downloads for the companion app and the computers connected with it.
 - `/tools`
 - Toggle built-in tool permissions (`.tools_config`).
 - `/projects`
@@ -868,6 +872,7 @@ These tools are exposed by the orchestrator and can be toggled in the dashboard.
 | `google_execute` | Execute Google actions |
 | `email_execute` | Execute Himalaya email actions |
 | `homeassistant_execute` | Read and control Home Assistant entities |
+| `companion_execute` | Use the user's own computers through the companion app |
 | `browser_start_chrome_debug` | Launch Chrome with debug port |
 | `browser_connect` | Connect to browser CDP |
 | `browser_run` | Execute browser action steps |
@@ -1039,6 +1044,52 @@ Supported action families:
 
 Onboarding helper can auto-configure Gmail with app password, writing config under `.himalaya/config.toml` and setting env keys.
 
+## Companion App
+
+Lets Clai use your Mac, Windows or Linux computer while TALOS runs somewhere else: run commands, open apps and links on your screen, and work with your files.
+
+### Set up
+
+On the computer you want Clai to use:
+
+1. Turn on [Tailscale](https://tailscale.com/download), signed in to the same account as the TALOS computer.
+2. Open **Companion** on your TALOS dashboard and download the app, or paste the command shown there.
+
+   | System | Download | Command |
+   |--------|----------|---------|
+   | macOS 12+ | `Clai-Companion-macos.zip` | `curl -fsSL https://<your-dashboard>/companion/install.sh \| sh` |
+   | Windows 10+ | `Clai-Companion-windows.exe` | `irm https://<your-dashboard>/companion/install.ps1 \| iex` |
+   | Linux x64, ARM64 | `clai-companion-linux-*.tar.gz` | `curl -fsSL https://<your-dashboard>/companion/install.sh \| sh` |
+
+3. Open it. The app isn't registered with Apple or Microsoft, so a downloaded copy has to be confirmed once. On a Mac: System Settings → Privacy & Security → **Open Anyway**. On Windows: **More info** → **Run anyway**. The command skips this.
+4. Your dashboard opens and asks about the computer. Click **Allow**. On a Mac, also say yes when the system asks about your folders.
+
+It installs itself and starts at login from then on.
+
+### Use
+
+Ask Clai anywhere you already do. Name the computer if you have more than one.
+
+- "Set up a Node project called shop in Documents on my Mac"
+- "Open github.com in the browser on my laptop"
+- "Send me the PDF on my desktop"
+
+### Control
+
+Once allowed, **Clai can do anything there that you can, without asking each time.** The icon in the menu bar or system tray can pause it, show a log of what Clai did, or remove the app. **Remove** on the Companion page cuts a computer off from the dashboard.
+
+The app connects out to TALOS over Tailscale, so it opens no ports and needs no admin rights or SSH server. The Companion page has help for common problems. How it works and how to build it: `companion/README.md`.
+
+### API
+
+| Method | Route | Purpose |
+|--------|-------|---------|
+| GET | `/companion` | Downloads, setup steps and connected computers |
+| GET | `/companion/install.sh`, `/companion/install.ps1` | One-line installers |
+| GET | `/api/companion/devices` | Connected computers and download links |
+| POST | `/api/companion/approve`, `/api/companion/remove` | Allow or remove a computer |
+| * | `/api/companion/hello`, `pair`, `jobs`, `result`, `leave` | Used by the app |
+
 ## Glasses & Mobile App
 
 Say **"Hey Meta, start Clai"** on Ray-Ban Meta glasses, speak a request for as long as you like, then **tap the glasses touchpad to send**. The transcript goes through the normal orchestrator pipeline; replies land on Telegram and in the Android app as always, and when a long-running job finishes (even 10–20 minutes later), the answer is also **spoken in plain English through the glasses**.
@@ -1134,6 +1185,7 @@ Implemented controls include:
 - login rate limiting and lockout window
 - security event logging in `.security.log`
 - path restrictions in file tools for protected dirs/secrets
+- companion app computers need approval from a logged-in dashboard session; tokens are stored hashed and can be removed
 
 Operational reminders:
 
@@ -1432,6 +1484,7 @@ See `src/docs/CHANGELOG.md` for release notes and notable changes.
 Top-level docs:
 
 - `src/docs/philosophy.md` - project philosophy and complexity boundaries
+- `companion/README.md` - companion app: how it works, building and releasing
 - `CONTRIBUTING.md` - contribution workflow and standards
 - `SECURITY.md` - vulnerability reporting policy
 - `CODE_OF_CONDUCT.md` - contributor behavior expectations
@@ -1442,6 +1495,7 @@ Current tool docs:
 
 - `src/docs/MAKING_TOOLS.md`
 - `src/tools/browser.md`
+- `src/tools/companion.md`
 - `src/tools/backup_creator.md`
 - `src/tools/cron.md`
 - `src/tools/docx_execute.md`

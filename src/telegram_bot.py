@@ -17,6 +17,7 @@ import html
 import io
 import zipfile
 from datetime import datetime, timezone
+from urllib.parse import quote
 from dotenv import load_dotenv
 import aiohttp
 from aiohttp import web
@@ -32,6 +33,7 @@ import gateway
 import dynamic_tools
 import model_router
 import core
+import companion_api
 import g2_api
 import mobile_api
 import google_integration
@@ -3272,10 +3274,16 @@ async def handle_docs_page(request):
     return _serve_auth_page(request, "docs.html")
 
 
-async def handle_g2_page(request):
+async def handle_g2_page(_request):
+    """The pairing page's old address. It is a section of Settings now."""
+    return web.HTTPFound("/settings#g2")
+
+
+async def handle_companion_page(request):
     if not validate_session(request.cookies.get(SESSION_COOKIE)):
-        return web.HTTPFound("/")
-    return _serve_auth_page(request, "g2.html")
+        # The companion app opens this page to be approved: come back to it.
+        return web.HTTPFound(f"/?next={quote(request.path_qs, safe='')}")
+    return _serve_auth_page(request, "companion.html")
 
 
 @require_auth
@@ -4570,6 +4578,7 @@ async def handle_api_tools_get(request):
         "pa_system": True,
         "panel_popup": True,
         "glasses_show": True,
+        "companion_execute": True,
         "browser_start_chrome_debug": True,
         "browser_connect": True,
         "browser_run": True,
@@ -5280,6 +5289,14 @@ async def main():
         read_env=_read_env_file,
         write_env=_write_env_file,
         request_origin=_request_origin,
+    )
+    web_app.router.add_get("/companion", handle_companion_page)
+    companion_api.setup_routes(
+        web_app,
+        require_auth=require_auth,
+        require_auth_csrf=require_auth_csrf,
+        request_origin=_request_origin,
+        bot_name=lambda: BOT_NAME,
     )
     web_app.router.add_get("/g2", handle_g2_page)
     g2_api.setup_routes(

@@ -30,8 +30,8 @@ It shares nothing with the Meta glasses app in `android/`.
    npx evenhub create clai.ehpk --name Clai --tagline "TALOS on your glasses"
    ```
 
-   For the dashboard widget and alerts, add the key from the dashboard's
-   **Even G2** page: `TALOS_URL=… TALOS_KEY=… npm run pack`. The key is stored in
+   For the dashboard widget and alerts, add the key from the dashboard,
+   under **Settings → Even G2**: `TALOS_URL=… TALOS_KEY=… npm run pack`. The key is stored in
    the package, and whoever has it can read Clai's status and alerts, so keep
    such a build to yourself. They need Even Realities App 2.5 or newer.
 
@@ -39,7 +39,7 @@ It shares nothing with the Meta glasses app in `android/`.
    again if the address changes. A build stays private to your account until you
    promote it.
 
-3. On the TALOS dashboard, open **Even G2** and get a pairing code. Enter it in
+3. On the TALOS dashboard, open **Settings → Even G2** and get a pairing code. Enter it in
    the Clai app on your phone.
 
 ## Controls

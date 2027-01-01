@@ -32,6 +32,7 @@ import homeassistant
 import pa_system
 import panel_popups
 import activity_tracker
+import companion_api
 import interrupt_hub
 import laya_decisions
 
@@ -346,6 +347,10 @@ def _build_system(
     if _is_email_configured():
         parts.append("[Email] Email is configured and available. Use the email_execute tool for all email operations (send, read, reply, list). Do NOT tell the user email is not configured — it is.")
 
+    computers = companion_api.prompt_context()
+    if computers:
+        parts.append(computers)
+
     env_context = environment.get_environment_context()
     if env_context:
         parts.append(f"[Environment]\n{env_context}")
@@ -618,6 +623,10 @@ def _build_subagent_system(user_id: int, role: str, task: str, context: str = ""
 
     if _is_email_configured():
         parts.append("[Email] Email is configured and available. Use the email_execute tool for all email operations.")
+
+    computers = companion_api.prompt_context()
+    if computers:
+        parts.append(computers)
 
     env_context = environment.get_environment_context()
     if env_context:
@@ -1759,6 +1768,43 @@ def _get_all_tools(include_subagent: bool = True, include_telegram: bool = False
         {
             "type": "function",
             "function": {
+                "name": "companion_execute",
+                "description": (
+                    "Use the user's own computers (Mac, Windows, Linux) that run the Clai companion app. Use it whenever "
+                    "they mean their computer and not the machine TALOS runs on: 'on my mac', 'my laptop', 'my Documents "
+                    "folder', 'open this in my browser', 'open Spotify'. execute_command and read_file only reach the "
+                    "TALOS machine. Commands run as the user, with their own tools and PATH."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["list", "run", "open", "read_file", "write_file", "copy_from", "copy_to"],
+                            "description": (
+                                "list: computers and whether they are connected. run: a shell command. open: a link, file, folder "
+                                "or app on their screen. read_file, write_file: a text file. copy_from: bring a file to the TALOS "
+                                "machine, for example to send it to them. copy_to: put a file from the TALOS machine on theirs"
+                            ),
+                        },
+                        "computer": {"type": "string", "description": "Name, or part of it. Not needed when only one is connected"},
+                        "command": {"type": "string", "description": "run: zsh, bash or sh on Mac and Linux, PowerShell on Windows. Nobody can answer prompts, so pass flags like -y"},
+                        "cwd": {"type": "string", "description": "run: folder, like ~/Documents/project (default: home)"},
+                        "timeout_s": {"type": "number", "description": "run: time limit in seconds (default 120, max 600)"},
+                        "background": {"type": "boolean", "description": "run: leave it running and return, for dev servers and very long jobs. Returns a pid and a log file"},
+                        "target": {"type": "string", "description": "open: full URL with https://, or a path"},
+                        "app": {"type": "string", "description": "open: app name, alone or to open the target with"},
+                        "path": {"type": "string", "description": "The file on their computer. ~ works"},
+                        "content": {"type": "string", "description": "write_file: the whole new content"},
+                        "local_path": {"type": "string", "description": "copy_to: the file on the TALOS machine"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "browser_start_chrome_debug",
                 "description": "Start Google Chrome with remote debugging enabled so TALOS can attach to your existing logged-in browser state.",
                 "parameters": {
@@ -2431,6 +2477,7 @@ _TOOL_CATEGORIES: dict[str, tuple[str, tuple[str, ...]]] = {
     "assistant": ("PA system and model preferences", ("pa_system", "set_model_prefs")),
     "glasses": ("show cards on the user's Even G2 smart glasses", ("glasses_show",)),
     "smart_home": ("control the user's Home Assistant smart home", ("homeassistant_execute",)),
+    "computers": ("use the user's own computers: commands, apps, links, files", ("companion_execute",)),
 }
 
 _LOAD_TOOLS_NAME = "load_tools"
@@ -2938,6 +2985,9 @@ async def _execute_tool_call(
             import g2_api  # it imports this module
 
             return json.dumps(await g2_api.show_tool(tool_args), indent=2, ensure_ascii=False)
+
+        elif tool_name == "companion_execute":
+            return json.dumps(await companion_api.execute(tool_args, _agent_id), indent=2, ensure_ascii=False)
 
         elif tool_name == "browser_start_chrome_debug":
             result = await browser_automation.start_chrome_debug(

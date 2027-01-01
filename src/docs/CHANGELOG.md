@@ -18,10 +18,11 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Companion app for Mac, Windows and Linux (`companion/`): Clai can run commands, open apps and links, and work with files on your own computers through the new `companion_execute` tool. Download it from the new **Companion** page on the dashboard.
 - G2 cards: Clai can put lists, tables, bars, numbers, charts and drawings on the glasses with the new `glasses_show` tool, and Panel cards show up there too.
 - G2 smart home remote for Home Assistant devices.
 - G2 dashboard widget, and alerts when Clai needs an answer or finishes a long run while the app is closed.
-- Even G2 glasses app (`g2-app/`): live agent feed, dictation that shows your words as you speak, yes/no questions, and stop, with its own API (`/api/g2`) and pairing page (`/g2`). Separate from the Meta glasses app. Setup is in `g2-app/README.md`.
+- Even G2 glasses app (`g2-app/`): live agent feed, dictation that shows your words as you speak, yes/no questions, and stop, with its own API (`/api/g2`) and pairing under Settings → Even G2. Separate from the Meta glasses app. Setup is in `g2-app/README.md`.
 - Long-running task support: agents that use their whole round budget while still making progress now earn continuation budgets (`MAX_TASK_CONTINUATIONS`, default 6) instead of stopping at the cap.
 - Context hygiene for long runs: tool results are truncated into agent context (`MAX_TOOL_RESULT_CHARS`) and older tool results inside a run are compacted past `MAX_RUN_CONTEXT_CHARS`.
 - Background subagents: `spawn_subagent` accepts `background: true` for long-running detached helpers with per-subagent `timeout_s`; results are delivered back to the orchestrator between rounds, and the new `subagent_status` tool reports on them.
@@ -40,6 +41,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Even G2 pairing moved from its own page into Settings, below the Meta glasses. `/g2` leads there.
+- Signing in returns to the page that asked for it, when there is one.
 - Dashboard password minimum increased to 10 characters across shell setup and web signup.
 - Signup validation now uses centralized policy in `auth_policy.py`.
 - README corrected broken references and now documents repository layout and contribution/security docs.

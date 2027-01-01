@@ -151,7 +151,9 @@ function refreshPage() {
     btn.classList.add('spin');
   }
   // Bypass cache so the standalone (home-screen) web app actually reloads.
-  window.location.replace(window.location.pathname + '?r=' + Date.now());
+  var query = new URLSearchParams(window.location.search);
+  query.set('r', Date.now());
+  window.location.replace(window.location.pathname + '?' + query);
 }
 document.getElementById('login-form').addEventListener('submit', function(e) {
   e.preventDefault();
@@ -171,7 +173,9 @@ document.getElementById('login-form').addEventListener('submit', function(e) {
     })
   })
   .then(function(res) {
-    if (res.ok) window.location.href = '/dashboard';
+    // Only back to a page here: "//host" would be another site.
+    var next = new URLSearchParams(window.location.search).get('next') || '';
+    if (res.ok) window.location.href = /^\/[a-z]/.test(next) ? next : '/dashboard';
     else return res.json().then(function(d) { throw new Error(d.error || 'Login failed'); });
   })
   .catch(function(e) {

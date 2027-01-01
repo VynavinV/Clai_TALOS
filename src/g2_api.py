@@ -21,7 +21,7 @@ the address instead (see _ext_key):
     GET  /api/g2/ext/{key}/widget             -> the dashboard widget
     POST /api/g2/ext/{key}/notify {receivedIds} -> the next alert
 
-Endpoints for the dashboard's /g2 page (session + CSRF):
+Endpoints for the Even G2 section of Settings (session + CSRF):
     GET  /api/g2/devices, POST /api/g2/pair-code, POST /api/g2/devices/revoke
     GET  /api/g2/ext-key, POST /api/g2/ext-key (a new one)
 
@@ -114,6 +114,7 @@ _STEPS = {
     "panel_popup": ("Ask you", ("question", "title")),
     "subagent_status": ("Check on agents", ()),
     "glasses_show": ("Show on glasses", ("title",)),
+    "companion_execute": ("On your computer", ("action", "command", "app", "target", "path")),
 }
 
 
@@ -632,7 +633,7 @@ async def handle_pair(request):
     body = await _body(request)
     token = redeem_pair_code(str(body.get("code", "")), str(body.get("name", "Even G2")))
     if token is None:
-        return _error("Wrong or expired code. Get a new one from the G2 page.", 403)
+        return _error("Wrong or expired code. Get a new one under Settings, Even G2.", 403)
     return web.json_response({"ok": True, "token": token})
 
 
@@ -766,7 +767,7 @@ async def show_tool(args: dict) -> dict:
     if str(args.get("action") or "show").strip().lower() == "clear":
         return {"status": "cleared", "cards": feed.clear_card(str(args.get("id") or "").strip())}
     if not _paired():
-        return {"error": "No Even G2 glasses are paired. The user can pair them on the dashboard's Even G2 page."}
+        return {"error": "No Even G2 glasses are paired. The user can pair them under Settings, Even G2."}
     try:
         card = g2_cards.make_card(args)
     except ValueError as exc:

@@ -200,10 +200,10 @@
   <div class="nav-items">
     <a href="/dashboard" class="nav-item"><span class="icon">&#9632;</span> Dashboard</a>
     <a href="/panel" class="nav-item"><span class="icon">&#128241;</span> Panel</a>
-    <a href="/g2" class="nav-item"><span class="icon">&#128083;</span> Even G2</a>
     <a href="/keys" class="nav-item"><span class="icon">&#9919;</span> API Keys</a>
     <a href="/tools" class="nav-item"><span class="icon">&#9881;</span> Tools</a>
     <a href="/claistore" class="nav-item"><span class="icon">&#11088;</span> ClaiStore</a>
+    <a href="/companion" class="nav-item"><span class="icon">&#128187;</span> Companion</a>
     <a href="/settings" class="nav-item active"><span class="icon">&#9881;</span> Settings</a>
     <a href="/projects" class="nav-item"><span class="icon">&#9830;</span> Projects</a>
     <a href="/static/chat.html" class="nav-item"><span class="icon">&#9993;</span> Chat</a>
@@ -870,6 +870,38 @@
       </div>
     </details>
     <div class="status-line" id="mobile-status" style="margin-top:0.8rem;"></div>
+  </div>
+
+  <div class="section" id="g2">
+    <div class="section-title">👓 Even G2</div>
+    <div class="form-hint" style="margin-bottom:0.9rem;">
+      Talk to Clai and follow what it does on Even G2 glasses. Open the Clai app in the Even app on your phone, get a code here, then enter the server address and the code in the app.
+    </div>
+    <div id="g2-pairing" style="display:none; margin-bottom:1rem;">
+      <div class="form-group">
+        <label>Server address</label>
+        <div id="g2-server" style="font:0.85rem monospace; color:#63b3ed; user-select:all; overflow-wrap:anywhere;"></div>
+      </div>
+      <div class="form-group">
+        <label>Pairing code</label>
+        <div id="g2-code" style="font:600 1.8rem/1.2 monospace; letter-spacing:0.12em; color:#fff; user-select:all;"></div>
+        <div class="form-hint">Works once, for the next 10 minutes.</div>
+      </div>
+      <div class="form-hint" id="g2-http-warning" style="display:none; color:#d69e2e;">This page is open over plain HTTP. The installed app needs HTTPS, so open this page at your Tailscale address first.</div>
+    </div>
+    <button class="btn" id="g2-pair-btn" onclick="pairG2()">Get Pairing Code</button>
+    <div class="form-group" style="margin-top:1rem;">
+      <label>Paired Devices</label>
+      <div id="g2-device-list" class="mobile-token-list"><div class="form-hint">Loading…</div></div>
+    </div>
+    <details style="margin-top:1rem;">
+      <summary style="cursor:pointer; font-size:0.8rem; color:#9aa4b2;">Widget and alerts</summary>
+      <div class="form-hint" style="margin:0.6rem 0; line-height:1.6;">The Even app fetches the dashboard widget and its alerts without signing in, so the packed app needs this key. Whoever has the key can read Clai's status and alerts, but can't send anything.</div>
+      <div id="g2-pack" style="display:none; font:0.8rem monospace; color:#63b3ed; user-select:all; overflow-wrap:anywhere; margin-bottom:0.8rem;"></div>
+      <button class="btn" id="g2-show-key" onclick="showG2Key(false)">Show Pack Command</button>
+      <button class="btn" id="g2-new-key" style="display:none;" onclick="showG2Key(true)">Replace Key</button>
+    </details>
+    <div class="status-line" id="g2-status" role="status" style="margin-top:0.8rem;"></div>
   </div>
 
   <button class="btn" onclick="saveSettings()">Save Changes</button>
@@ -3209,6 +3241,75 @@ async function revokeMobileToken(id) {
   }
 }
 
+function g2Msg(text, ok) {
+  var el = document.getElementById('g2-status');
+  el.textContent = text || '';
+  el.style.color = ok === false ? '#f56565' : (ok === true ? '#48bb78' : '#888');
+}
+
+async function g2Call(url, body) {
+  var res = await (body ? _post(url, body) : fetch(url));
+  if (res.status === 401) { window.location.href = '/'; }
+  var d = await res.json();
+  if (!res.ok) throw new Error(res.status === 403 ? 'This page expired. Reload it and try again.' : d.error);
+  return d;
+}
+
+async function pairG2() {
+  try {
+    var d = await g2Call('/api/g2/pair-code', {});
+    document.getElementById('g2-server').textContent = d.server;
+    document.getElementById('g2-code').textContent = d.code.slice(0, 4) + ' ' + d.code.slice(4);
+    document.getElementById('g2-http-warning').style.display = d.server.indexOf('https:') === 0 ? 'none' : 'block';
+    document.getElementById('g2-pairing').style.display = 'block';
+    document.getElementById('g2-pair-btn').textContent = 'Get a New Code';
+    g2Msg('');
+  } catch (e) { g2Msg(e.message, false); }
+}
+
+async function loadG2Devices() {
+  try {
+    var d = await g2Call('/api/g2/devices');
+    var list = document.getElementById('g2-device-list');
+    list.textContent = '';
+    if (!d.devices.length) {
+      list.innerHTML = '<div class="form-hint">No devices paired yet.</div>';
+    }
+    d.devices.forEach(function(device) {
+      var row = document.createElement('div');
+      row.className = 'mobile-token-row';
+      var info = document.createElement('div');
+      info.className = 'mobile-token-info';
+      info.textContent = device.name;
+      var used = document.createElement('div');
+      used.className = 'form-hint';
+      used.textContent = device.last_used ? 'Last used ' + new Date(device.last_used.replace(' ', 'T') + 'Z').toLocaleString() : 'Not used yet';
+      info.appendChild(used);
+      var button = document.createElement('button');
+      button.className = 'btn btn-danger';
+      button.textContent = 'Unpair';
+      button.onclick = function() {
+        g2Call('/api/g2/devices/revoke', { id: device.id }).then(loadG2Devices).catch(function(e) { g2Msg(e.message, false); });
+      };
+      row.append(info, button);
+      list.appendChild(row);
+    });
+  } catch (e) { g2Msg(e.message, false); }
+}
+
+async function showG2Key(replace) {
+  if (replace && !window.confirm('The widget and alerts stop working until you pack and install the app again. Replace the key?')) return;
+  try {
+    var d = await g2Call('/api/g2/ext-key', replace ? {} : undefined);
+    var pack = document.getElementById('g2-pack');
+    pack.textContent = 'TALOS_URL=' + d.server + ' TALOS_KEY=' + d.key + ' npm run pack';
+    pack.style.display = 'block';
+    document.getElementById('g2-new-key').style.display = '';
+    document.getElementById('g2-show-key').style.display = 'none';
+    g2Msg(replace ? 'New key made. Pack and install the app again.' : '', true);
+  } catch (e) { g2Msg(e.message, false); }
+}
+
 function toggleCoopFields() {
   var enabled = document.getElementById('coop-enabled').checked;
   document.getElementById('coop-config-area').style.display = enabled ? 'block' : 'none';
@@ -3247,8 +3348,13 @@ async function saveCoopConfig() {
   btn.disabled = false;
 }
 
-loadSettings();
+// Sections above fill in after loading, so go to a linked one afterwards.
+loadSettings().then(function() {
+  if (window.location.hash === '#g2') document.getElementById('g2').scrollIntoView();
+});
 loadMobileCard();
+loadG2Devices();
+setInterval(loadG2Devices, 10000);
 </script>
 </body>
 </html>
