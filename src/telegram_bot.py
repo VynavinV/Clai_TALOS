@@ -35,6 +35,7 @@ import model_router
 import core
 import companion_api
 import g2_api
+import watch_api
 import mobile_api
 import google_integration
 import homeassistant
@@ -5304,6 +5305,12 @@ async def main():
         require_auth=require_auth,
         require_auth_csrf=require_auth_csrf,
         read_env=_read_env_file,
+        request_origin=_request_origin,
+    )
+    watch_api.setup_routes(
+        web_app,
+        require_auth=require_auth,
+        require_auth_csrf=require_auth_csrf,
         request_origin=_request_origin,
     )
     whatsapp_bot.setup_routes(web_app)

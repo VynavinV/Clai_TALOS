@@ -1,0 +1,34 @@
+name: Watch App
+
+# Builds the Apple Watch and iPhone app. On master, a version that has no
+# release yet is published, which is where the dashboard's download link points.
+# To release: raise MARKETING_VERSION in watch-app/Clai.xcodeproj and VERSION in
+# src/watch_api.py.
+
+on:
+  push:
+    branches: [ master ]
+    paths: [ "watch-app/**", ".github/workflows/watch-release.yml" ]
+  pull_request:
+    paths: [ "watch-app/**", ".github/workflows/watch-release.yml" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: watch-app/build.sh
+      - name: Publish, unless this version is out already
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        # Not "latest": that one is TALOS itself, which its installer looks up.
+        run: |
+          tag="watch-v$(sed -n 's/.*MARKETING_VERSION = \(.*\);/\1/p' watch-app/Clai.xcodeproj/project.pbxproj)"
+          if gh release view "$tag" > /dev/null 2>&1; then echo "$tag is already out"; exit 0; fi
+          gh release create "$tag" watch-app/dist/Clai-Watch.ipa \
+            --target "$GITHUB_SHA" --latest=false --title "Apple Watch app $tag" \
+            --notes "Talk to Clai from an Apple Watch or iPhone. Setup steps are on the Companion page of your TALOS dashboard."

@@ -70,6 +70,7 @@ ONLINE_S = 45
 ALERT_AFTER_S = 60
 # Marks a request spoken on the glasses, so Clai knows what the user sees.
 FROM_GLASSES = "[From my Even G2 glasses] "
+FROM_WATCH = "[From my Apple Watch or iPhone] "
 # Deltas arrive several times a second; the glasses can't redraw that fast.
 COALESCE_S = 0.35
 
@@ -247,7 +248,7 @@ class Feed:
             self._touch(agent, ts, "running", "Starting")
             said = str(event.get("detail", ""))
             if not said.startswith(core.FOLLOWUP_PREFIX):
-                self.push(agent, "you", plain(said.removeprefix(FROM_GLASSES)), ts)
+                self.push(agent, "you", plain(said.removeprefix(FROM_GLASSES).removeprefix(FROM_WATCH)), ts)
         elif kind in ("thinking", "reasoning"):
             self._touch(agent, ts, "running", "Thinking", parent)
             self._wake()
@@ -616,14 +617,14 @@ def build_send_func(user_id: int):
     return send
 
 
-async def _run(user_id: int, text: str) -> None:
+async def _run(user_id: int, text: str, source: str) -> None:
     send = build_send_func(user_id)
     lock = core.get_user_run_lock(user_id)
     if lock.locked():
         core.interrupt_user_run(user_id)
     async with lock:
         try:
-            await core.process_message(user_id, FROM_GLASSES + text, send)
+            await core.process_message(user_id, source + text, send)
         except Exception:
             logger.exception("G2 run failed")
             feed.push("orchestrator", "error", "That failed. Check the TALOS logs.")
@@ -651,7 +652,7 @@ async def handle_feed(request):
     return web.json_response(await feed.wait(cursor, request.query.get("sig", ""), wait_s))
 
 
-async def handle_message(request):
+async def handle_message(request, source: str = FROM_GLASSES):
     body = await _body(request)
     text = str(body.get("text", "")).strip()
     if not text:
@@ -668,7 +669,7 @@ async def handle_message(request):
         feed.push("orchestrator", "you", plain(text))
         return web.json_response({"ok": True, "result": "added"})
 
-    _spawn(_run(user_id, text))
+    _spawn(_run(user_id, text, source))
     return web.json_response({"ok": True, "result": "started"}, status=202)
 
 
@@ -740,16 +741,16 @@ async def handle_transcribe(request):
     return await _speech(lambda: dictation.text(final=True))
 
 
-async def handle_prompt(request):
+async def handle_prompt(request, via: str = "glasses"):
     body = await _body(request)
-    result = panel_popups.hub.respond(str(body.get("id", "")), str(body.get("answer", "")), via="glasses")
+    result = panel_popups.hub.respond(str(body.get("id", "")), str(body.get("answer", "")), via=via)
     return web.json_response(result, status=200 if result.get("ok") else 409)
 
 
-async def handle_stop(_request):
+async def handle_stop(_request, via: str = "glasses"):
     result = core.stop_all_runs()
     if result["run_stopped"] or result["agents_stopped"]:
-        feed.push("orchestrator", "error", "Stopped from the glasses.")
+        feed.push("orchestrator", "error", f"Stopped from the {via}.")
     return web.json_response({"ok": True, **result})
 
 

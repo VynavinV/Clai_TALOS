@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Apple Watch and iPhone app (`watch-app/`): talk to Clai by voice, and see what it is doing and its latest answer. Runs on watchOS 8 and newer, including Series 3. Download and setup steps are on the **Companion** page.
 - Companion app for Mac, Windows and Linux (`companion/`): Clai can run commands, open apps and links, and work with files on your own computers through the new `companion_execute` tool. Download it from the new **Companion** page on the dashboard.
 - G2 cards: Clai can put lists, tables, bars, numbers, charts and drawings on the glasses with the new `glasses_show` tool, and Panel cards show up there too.
 - G2 smart home remote for Home Assistant devices.

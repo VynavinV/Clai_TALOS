@@ -117,8 +117,8 @@
 </nav>
 
 <main class="main">
-  <h1 class="page-title">Companion App</h1>
-  <p class="page-sub">Lets {{BOT_NAME}} use your other computers: run commands, open apps and links, work with your files.</p>
+  <h1 class="page-title">Companion Apps</h1>
+  <p class="page-sub">Lets {{BOT_NAME}} use your other computers: run commands, open apps and links, work with your files. On an Apple Watch? <a href="#watch" style="color:#63b3ed;">Go to the watch app</a>.</p>
 
   <section class="ask" id="ask" hidden>
     <h2 id="ask-title"></h2>
@@ -200,6 +200,48 @@
     <details><summary>There is no icon on Linux</summary><p>Some desktops, such as GNOME, hide tray icons unless you add an extension. The app works without one. To remove it, run <strong>~/.local/bin/clai-companion --uninstall</strong></p></details>
     <details><summary>Updating the app</summary><p>When an update is available, it says so under Your computers. Install the app again the same way; you won&rsquo;t need to click Allow again.</p></details>
   </div>
+
+  <h2 class="section-title" id="watch" style="margin-top:3rem; font-size:1.25rem;">Apple Watch and iPhone</h2>
+  <p class="after" style="margin:0 0 1.25rem;">Talk to {{BOT_NAME}} from your wrist, and see what it is doing and its latest answer, wherever you asked. Works on watchOS 8 or newer, including Apple Watch Series 3, with an iPhone on iOS 15 or newer.</p>
+  <div class="key-list" id="watch-devices"></div>
+  <ol class="guide" style="margin-top:1.25rem;">
+    <li>
+      <h3>Get both downloads on a computer</h3>
+      <p><a class="btn" id="watch-download" style="display:inline-block; text-decoration:none; margin:0.3rem 0 0.6rem;">Download Clai for Apple Watch</a></p>
+      <p>Also get <a href="https://github.com/AdminZachary/WatchBridge/releases/latest" target="_blank" rel="noopener">WatchBridge</a>, a free tool by another developer that puts the app on your devices. It runs on Windows, Mac and Linux. On Windows, install <a href="https://www.apple.com/itunes/" target="_blank" rel="noopener">iTunes</a> too.</p>
+    </li>
+    <li>
+      <h3>Install it with WatchBridge</h3>
+      <ul>
+        <li>Connect your iPhone with a cable, unlock it and tap <strong>Trust</strong>. Keep the watch unlocked, on its charger and near the iPhone.</li>
+        <li>Open WatchBridge, select your iPhone and sign in with your Apple ID.</li>
+        <li>On a Series 3, skip WatchBridge&rsquo;s developer mode step. watchOS 8 doesn&rsquo;t have that switch. On watchOS 9 or newer, follow it first.</li>
+        <li>Choose <strong>Clai-Watch.ipa</strong> and install. Tap <strong>Trust</strong> on the watch if it asks.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>Trust the app on your iPhone</h3>
+      <p>Open <strong>Settings</strong>, <strong>General</strong>, <strong>VPN &amp; Device Management</strong>, tap your Apple ID and then <strong>Trust</strong>. On iOS 16 or newer, also turn on <strong>Developer Mode</strong> under <strong>Privacy &amp; Security</strong>. The iPhone restarts.</p>
+    </li>
+    <li>
+      <h3>Connect it to {{BOT_NAME}}</h3>
+      <p>Turn on Tailscale on the iPhone, open this page there and tap the button. The Clai app opens with everything filled in. Tap <strong>Connect</strong>.</p>
+      <p><button class="btn" id="watch-connect" onclick="connectPhone()" style="margin-top:0.3rem;">Connect This iPhone</button></p>
+      <p id="watch-code" hidden>Nothing opened? In the Clai app, enter <strong id="watch-server"></strong> and the code <strong id="watch-number"></strong>. It works for 10 minutes.</p>
+    </li>
+  </ol>
+  <h2 class="section-title">Use it on the watch</h2>
+  <dl class="controls">
+    <dt>Talk</dt><dd>Tap, say what you want, tap Done. If a keyboard or writing area opens, tap the microphone in it first. A new message replaces what {{BOT_NAME}} is working on, like on Telegram.</dd>
+    <dt>Activity</dt><dd>What {{BOT_NAME}} is doing now and its latest answer. Questions with Yes and No show up here, and you can stop a task.</dd>
+  </dl>
+  <h2 class="section-title">If the watch app doesn&rsquo;t work</h2>
+  <div class="help">
+    <details><summary>It stopped opening after a week</summary><p>Apple limits apps installed with a free Apple ID to 7 days. Install it again with WatchBridge, or turn on automatic renewal there. You stay connected.</p></details>
+    <details><summary>The watch can&rsquo;t reach your iPhone</summary><p>The watch talks to {{BOT_NAME}} through the iPhone. Keep it nearby with Bluetooth on, unlock it once after a restart, and open Clai on it once.</p></details>
+    <details><summary>It can&rsquo;t reach {{BOT_NAME}}</summary><p>Turn on Tailscale on the iPhone and check that this page opens there.</p></details>
+    <details><summary>WatchBridge fails on the watch</summary><p>Only one watch can be paired with the iPhone. Keep the watch unlocked on its charger and try again. If the iPhone has Clai but the watch doesn&rsquo;t, open the Watch app on the iPhone and look for Clai under Available Apps.</p></details>
+  </div>
 </main>
 
 <script>
@@ -278,6 +320,46 @@ async function allow() {
   $('allow').disabled = false;
 }
 
+async function connectPhone() {
+  try {
+    var pair = await call('/api/watch/pair-code', {});
+    $('watch-server').textContent = pair.server;
+    $('watch-number').textContent = pair.code;
+    $('watch-code').hidden = false;
+    if (pair.server.indexOf('https:') !== 0) { say('The app needs HTTPS. Open this page at your Tailscale address first.', false); return; }
+    if (/iPhone/.test(navigator.userAgent)) window.location.href = 'clai-talos://pair?server=' + encodeURIComponent(pair.server) + '&code=' + pair.code;
+  } catch (e) { fail(e); }
+}
+
+async function loadWatch() {
+  try {
+    var data = await call('/api/watch/devices');
+    $('watch-download').href = data.download;
+    $('watch-devices').replaceChildren.apply($('watch-devices'), data.devices.map(function (d) {
+      var row = document.createElement('div');
+      row.className = 'key-item computer';
+      var text = document.createElement('div');
+      text.className = 'name';
+      var name = document.createElement('div');
+      name.className = 'key-label';
+      name.textContent = d.name;
+      var hint = document.createElement('div');
+      hint.className = 'hint';
+      hint.textContent = d.last_used ? 'last used ' + new Date(d.last_used.replace(' ', 'T') + 'Z').toLocaleString() : 'not used yet';
+      text.append(name, hint);
+      var button = document.createElement('button');
+      button.className = 'btn btn-quiet';
+      button.textContent = 'Remove';
+      button.setAttribute('aria-label', 'Remove ' + d.name);
+      button.onclick = function () {
+        if (confirm('Disconnect ' + d.name + ' and its watch?')) call('/api/watch/remove', { id: d.id }).then(loadWatch).catch(fail);
+      };
+      row.append(text, button);
+      return row;
+    }));
+  } catch (e) { fail(e); }
+}
+
 async function loadDevices() {
   try {
     var data = await call('/api/companion/devices');
@@ -322,7 +404,8 @@ function logout() { fetch('/logout', { method: 'POST' }).then(function () { wind
 function toggleSidebar() { $('sidebar').classList.toggle('open'); $('sidebar-overlay').classList.toggle('open'); }
 loadRequest();
 loadDevices();
-setInterval(loadDevices, 10000);
+loadWatch();
+setInterval(function () { loadDevices(); loadWatch(); }, 10000);
 </script>
 </body>
 </html>

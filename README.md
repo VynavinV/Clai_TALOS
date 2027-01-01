@@ -402,6 +402,7 @@ This behavior is Linux-specific.
 - [Google Ecosystem Integration](#google-ecosystem-integration)
 - [Himalaya Email Integration](#himalaya-email-integration)
 - [Companion App](#companion-app)
+- [Apple Watch App](#apple-watch-app)
 - [Browser Automation Notes](#browser-automation-notes)
 - [Projects Gateway](#projects-gateway)
 - [Data Storage and Persistence](#data-storage-and-persistence)
@@ -1090,6 +1091,24 @@ The app connects out to TALOS over Tailscale, so it opens no ports and needs no 
 | POST | `/api/companion/approve`, `/api/companion/remove` | Allow or remove a computer |
 | * | `/api/companion/hello`, `pair`, `jobs`, `result`, `leave` | Used by the app |
 
+## Apple Watch App
+
+Talk to Clai from your wrist, and see what it is doing and its latest answer, wherever you asked. Needs watchOS 8 or newer (**Apple Watch Series 3** works) and an iPhone on iOS 15 or newer. It isn't in the App Store: you install it yourself with [WatchBridge](https://github.com/AdminZachary/WatchBridge), a free third-party tool for Windows, Mac and Linux.
+
+1. On a computer, open **Companion** on your dashboard and download `Clai-Watch.ipa`. Also download WatchBridge (on Windows, iTunes too).
+2. Connect the iPhone with a cable, keep the watch unlocked on its charger, and sign in to WatchBridge with your Apple ID. Skip its developer mode step on a Series 3, because watchOS 8 has no such switch. Choose the IPA and install.
+3. On the iPhone: Settings → General → VPN & Device Management → your Apple ID → **Trust**. On iOS 16 or newer, also turn on Developer Mode under Privacy & Security.
+4. Turn on Tailscale on the iPhone, open **Companion** there, tap **Connect This iPhone**, then **Connect** in the app.
+
+On the watch, **Talk** takes dictation and **Activity** shows the current steps, yes/no questions, Stop, and the latest answer. With a free Apple ID the app runs for 7 days at a time; WatchBridge can renew it automatically.
+
+The watch reaches TALOS through the iPhone app, because Tailscale runs on the phone. How it works and how to build it: `watch-app/README.md`.
+
+| Method | Route | Purpose |
+|--------|-------|---------|
+| GET/POST | `/api/watch/devices`, `pair-code`, `remove` | Used by the Companion page |
+| GET/POST | `/api/watch/pair`, `status`, `message`, `prompt`, `stop` | Used by the app |
+
 ## Glasses & Mobile App
 
 Say **"Hey Meta, start Clai"** on Ray-Ban Meta glasses, speak a request for as long as you like, then **tap the glasses touchpad to send**. The transcript goes through the normal orchestrator pipeline; replies land on Telegram and in the Android app as always, and when a long-running job finishes (even 10–20 minutes later), the answer is also **spoken in plain English through the glasses**.
@@ -1485,6 +1504,7 @@ Top-level docs:
 
 - `src/docs/philosophy.md` - project philosophy and complexity boundaries
 - `companion/README.md` - companion app: how it works, building and releasing
+- `watch-app/README.md` - Apple Watch app: how it works, building and releasing
 - `CONTRIBUTING.md` - contribution workflow and standards
 - `SECURITY.md` - vulnerability reporting policy
 - `CODE_OF_CONDUCT.md` - contributor behavior expectations
